@@ -66,7 +66,10 @@ except ImportError:                                                     # pragma
 THUMB_W = 640
 THUMB_Q = 82
 MAX_POST = 1 << 20
-HONESTY_GATES = ('claims traced', 'no over-claims', 'required lines', 'hygiene', 'CREDIT')
+HONESTY_GATES = ('claims traced', 'no over-claims', 'required lines', 'hygiene',
+                 'claims listed', 'claims sourced', 'absolutes', 'latency sourced', 'labels policy', 'screen terms',      # v5.3: claims and labels
+                 'voice licence', 'footage vetted', 'people cleared',                                                     # v5.3: the media ledger
+                 'CREDIT')
 QA_LINE = re.compile(r'^\s{2}(\S.*?)\s{2,}(PASS|FAIL)\s*(.*)$')
 
 
@@ -163,7 +166,8 @@ def find_taps(project, beats, taps_dir=None, film=None, frames_out=None):
     """Beat number → image path. Priority: taps dir (by NN or t<sec>), out/storyboard/NN.jpg, ffmpeg from --film."""
     found = {}
     taps_dir = taps_dir or os.path.join(project, 'out', 'taps')
-    files = sorted(f for ext in ('jpg', 'jpeg', 'png') for f in glob.glob(os.path.join(taps_dir, '*.' + ext))) if os.path.isdir(taps_dir) else []
+    # the folder part is escaped: a project in a folder such as "acme [draft]" is read as any other
+    files = sorted(f for ext in ('jpg', 'jpeg', 'png') for f in glob.glob(os.path.join(glob.escape(taps_dir), '*.' + ext))) if os.path.isdir(taps_dir) else []
     spans = [(b['number'], b.get('actual') or (b['t0'], b['t1'])) for b in beats]
     for f in files:
         base = os.path.splitext(os.path.basename(f))[0]
@@ -229,6 +233,8 @@ def read_pairs(project, beats, pairs_json=None):
             if r['label'] not in cur['labels']:
                 cur['labels'].append(r['label'])
             cur['static'] = cur['static'] or (bool(r.get('static')) and hs == he)
+            if r.get('held') and hs == he:                      # gates/snapshot.py: a footage shot of a locked film that did not change
+                cur['held'] = True
     out['unmapped'] = unmapped
     return out
 
@@ -313,6 +319,7 @@ def collect(project, film=None, taps=None, qa=None, comments=None, out_html=None
         'approvals_path': os.path.join(out_dir, 'approvals.json'),
         'taps': {str(n): {'path': p, 'src': data_uri(p, embed, out_dir)} for n, p in sorted(tap_paths.items())},
         'out_html': out_html,
+        'camera': str(cfg.get('product_camera') or '').strip().lower(),      # 'locked': a held product screen is not flagged as a slide
     }
     pr = read_pairs(project, man['beats'])
     pack['pairs'] = None
@@ -320,6 +327,8 @@ def collect(project, film=None, taps=None, qa=None, comments=None, out_html=None
         pack['pairs'] = {'unmapped': pr.pop('unmapped', [])}
         for n, v in pr.items():
             e = {'labels': v['labels'], 'static': v['static']}
+            if v.get('held'):
+                e['held'] = True
             for side in ('start', 'end'):
                 if v.get(side):
                     e[side] = {'t': v[side]['t'], 'path': v[side]['path'], 'src': data_uri(v[side]['path'], embed, out_dir)}
@@ -360,13 +369,18 @@ def honesty_flags(pack):
                 F.append({'level': 'warn', 'beat': None, 'text': 'ledger: %s has licence %s (commercial_ok=%s)' % (r.get('path'), lic.get('name', 'UNKNOWN'), lic.get('commercial_ok'))})
     if pack.get('pairs'):
         ap = {a['beat']: a for a in pack['approvals']['approvals']}
+        recorded = {b['number']: b.get('real') == 'recorded' for b in man['beats']}
         for k, v in pack['pairs'].items():
             if k == 'unmapped':
                 continue
             n = int(k)
             if v.get('end') and not (ap.get(n) or {}).get('end'):
                 F.append({'level': 'warn', 'beat': n, 'text': 'beat %02d: END frame not approved — the build waits for it once approvals.json exists' % n})
-            if v.get('static'):
+            if (v.get('static') or v.get('held')) and (v.get('held') or (pack.get('camera') == 'locked' and recorded.get(n))):
+                # a locked camera shows the recorded screen whole and still: its first and last frame differ by a marker at most
+                F.append({'level': 'info', 'beat': n, 'text': 'beat %02d: its first and last frame are the same picture — a held product screen on a locked camera; '
+                                                             'the highlights and the narration carry it' % n})
+            elif v.get('static'):
                 F.append({'level': 'warn', 'beat': n, 'text': 'beat %02d: its first and last frame are the same picture — nothing moved (a slide, not a shot)' % n})
     for s in man['sections'].get('still_open', []):
         F.append({'level': 'info', 'beat': None, 'text': 'still open: %s' % s[:120]})
@@ -421,6 +435,7 @@ td.ok{color:#2f6f4e;font-weight:600}td.fail{color:#fff;background:#1b1b1b;font-w
 .notes{display:inline-block;vertical-align:top;margin:6px 24px 6px 0;max-width:420px}.notes h3{font:600 12px var(--mono);margin:0 0 4px;letter-spacing:.08em}.notes ul{margin:0;padding-left:18px;font-size:13px}
 .toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font:12px var(--mono);margin:6px 0}.toolbar input[type=text]{font:13px var(--sans);padding:4px 6px;border:1px solid #999}
 button{font:600 12px var(--mono);padding:6px 12px;border:1px solid #1b1b1b;background:#fff;cursor:pointer}button.primary{background:#1b1b1b;color:#fff}
+pre.sheet{overflow-x:auto;background:#fff;border:1px solid #bbb;padding:10px 12px;margin:0;font:12px/1.35 var(--mono);white-space:pre}
 .na{background:#fff;border:2px dashed #999;padding:14px;font:12px var(--mono);color:#666}
 footer{padding:0 36px 30px;font:12px var(--mono);color:#777}
 @media print{.cbox,.toolbar,button{display:none}}
@@ -509,6 +524,13 @@ def _ruler(tl, beats):
 def render_html(pack):
     man, g = pack['storyboard'], pack['storyboard']['globals']
     beats = man['beats']
+    VO = {}                                                     # a beat that says `vo: @script` shows its line from vo_script.py, not the marker
+    if SB and hasattr(SB, 'resolve_vo') and any(str(b['fields'].get('vo') or '').strip().lower() == '@script' for b in beats):
+        try:
+            film_cfg = SB.load_json(os.path.join(pack['project'], 'film.json'))
+            VO = SB.resolve_vo(man, SB.story_context(pack['project'], man, film=film_cfg if isinstance(film_cfg, dict) else {}))[0]
+        except Exception:
+            VO = {}
     tok = dict(SB.DEFAULT_TOKENS if SB else {'ground': '#082A34', 'ink': '#E9F3F9', 'accent': '#E56B5E', 'muted': '#81A9AB', 'display': 'Georgia, serif', 'sans': 'Arial, sans-serif', 'mono': 'Consolas, monospace'})
     tok.update({k: v for k, v in (pack.get('design') or {}).items() if k in tok})
     claims = (pack['claims'] or {}).get('claims', []) if pack['claims'] else []
@@ -569,7 +591,7 @@ def render_html(pack):
             qs = b['quotes'] or ['— figure —']
             inner = '<div class="sk"><h1>%s</h1>%s</div>' % (_esc(qs[0]), ''.join('<p>%s</p>' % _esc(q) for q in qs[1:4]))
         span = b.get('actual') or (b['t0'], b['t1'])
-        vo = f.get('vo', '')
+        vo = VO.get(b['index']) or f.get('vo', '')
         mine = [c for c in claims if c.get('phrase') and c['phrase'] in vo]
         bflags = [x for x in flags if x['beat'] == n]
         rows = ''.join('<p><b>%s</b>%s</p>' % (k, _esc(f[k])) for k in ('screen', 'camera', 'motion', 'seam', 'caption', 'constraint', 'why') if f.get(k))
@@ -608,7 +630,7 @@ def render_html(pack):
     else:
         H.append('<table><tr><th>#</th><th>phrase (verbatim in the narration)</th><th>on-screen source</th><th>beat</th></tr>')
         for i, c in enumerate(claims, 1):
-            bn = [b['number'] for b in beats if c.get('phrase') and c['phrase'] in b['fields'].get('vo', '')]
+            bn = [b['number'] for b in beats if c.get('phrase') and c['phrase'] in (VO.get(b['index']) or b['fields'].get('vo', ''))]
             H.append('<tr><td>%d</td><td>%s</td><td>%s</td><td>%s</td></tr>' % (i, _esc(c.get('phrase')), _esc(c.get('source') or '— none —'), ', '.join('%02d' % x for x in bn) or '—'))
         H.append('</table>')
         dropped = pack['claims'].get('dropped_from_the_original_narration', [])
@@ -625,6 +647,13 @@ def render_html(pack):
             '<tr><td>%s</td><td class="%s">%s</td><td>%s</td></tr>' % (_esc(x['name']), 'ok' if x['ok'] else 'fail', 'PASS' if x['ok'] else 'FAIL', _esc(x['detail'])) for x in qa['gates']) + '</table>')
         H.append('<p class="tag">source: %s</p>' % _esc(_rel(qa['path'], pack['project'])))
     H.append('</section>')
+
+    # the sound sheet (v5.3): only for a project that has the tool or the sheet, so an older project's pack is as it was
+    sheet = _read(os.path.join(pack['project'], 'out', 'sound_sheet.txt'))
+    if sheet or os.path.exists(os.path.join(pack['project'], 'audio', 'sound_sheet.py')):
+        H.append('<section><h2>Sound sheet (measured, not heard)</h2>')
+        H.append('<pre class="sheet">%s</pre>' % _esc(sheet) if sheet else '<div class="na">no sound sheet yet: the build writes it, or run python audio/sound_sheet.py</div>')
+        H.append('</section>')
 
     # ledger
     H.append('<section><h2>Media ledger</h2>')
@@ -669,8 +698,23 @@ def build(project, out_html=None, film=None, taps=None, qa=None, comments=None, 
 
 
 # ------------------------------------------------------------------------------------------------ lock
-def lock_storyboard(sb_path, by, date, pack_html=None, comments=None, force=False):
-    """Write the sign-off into ## Locked (created when missing). Returns (ok, message, open_comments)."""
+def _sha12(path):
+    """The first 12 hex digits of a file's sha256, or '' when it cannot be read."""
+    try:
+        h = hashlib.sha256()
+        with open(path, 'rb') as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b''):
+                h.update(chunk)
+        return h.hexdigest()[:12]
+    except OSError:
+        return ''
+
+
+def lock_storyboard(sb_path, by, date, pack_html=None, comments=None, force=False, film=None, script=None):
+    """Write the sign-off into ## Locked (created when missing). Returns (ok, message, open_comments).
+    `film` and `script` (paths; either may be absent) bind the sign-off to exact files: one bullet each with the
+    file's name and the first 12 hex digits of its sha256. tools/release_check.py compares those with the film it
+    checks and with vo_script.py, which is exact where a date is not."""
     text = _read(sb_path)
     if text is None:
         return False, 'missing %s' % sb_path, []
@@ -685,6 +729,12 @@ def lock_storyboard(sb_path, by, date, pack_html=None, comments=None, force=Fals
     lines = ['- signed off by: %s' % by, '- signed off date: %s' % date,
              '- review pack: %s%s' % (os.path.basename(pack_html) if pack_html else '—', (' · sha256 %s' % sha) if sha else ''),
              '- comments: %d total, %d resolved, %d open%s' % (len(com), len(com) - len(open_c), len(open_c), ' (forced)' if open_c else '')]
+    for key, path in (('film', film), ('script', script)):       # the exact files this sign-off is about
+        digest = _sha12(path) if path and os.path.isfile(path) else ''
+        if digest:
+            lines.append('- %s: %s · sha256 %s' % (key, os.path.basename(path), digest))
+    ours = lambda ln: bool(re.match(r'^\s*-\s*(signed off by|signed off date|review pack|comments):', ln, re.I)
+                           or re.match(r'^\s*-\s*(film|script):.*\bsha256\s+[0-9a-f]{8,}', ln, re.I))      # a person's own "- script: ..." bullet stays
     body = text.rstrip('\n').split('\n')
     # drop earlier sign-off bullets anywhere in the Locked section, then append the new ones to it
     idx = next((i for i, ln in enumerate(body) if re.match(r'^##\s+Locked\b', ln, re.I)), None)
@@ -692,7 +742,7 @@ def lock_storyboard(sb_path, by, date, pack_html=None, comments=None, force=Fals
         body += ['', '## Locked'] + lines
     else:
         end = next((j for j in range(idx + 1, len(body)) if re.match(r'^##\s', body[j])), len(body))
-        sect = [ln for ln in body[idx + 1:end] if not re.match(r'^\s*-\s*(signed off by|signed off date|review pack|comments):', ln, re.I)]
+        sect = [ln for ln in body[idx + 1:end] if not ours(ln)]
         while sect and not sect[-1].strip():
             sect.pop()
         body = body[:idx + 1] + sect + lines + ([''] if end < len(body) else []) + body[end:]
@@ -797,28 +847,45 @@ def _synthetic_project(d):
     with open(os.path.join(d, 'film.json'), 'w', encoding='utf-8') as fh:
         json.dump({'name': 'film', 'output': 'out/Acme_Monday_Film.mp4', 'ledger': 'media.jsonl'}, fh)
     os.makedirs(os.path.join(d, 'out', 'taps'), exist_ok=True)
+    # Every time below is read from the copied storyboard's own headings, so a re-timed sample needs no edit here: B is
+    # {beat number: (t0, t1)}, N the beat numbers in order. The fixture uses the first five beats and the last one.
+    B = _template_beats(d)
+    N = sorted(B)
+    if len(N) < 5:
+        raise SystemExit('review_pack.py selftest: templates/STORYBOARD.example.md has %d beats with a span in the heading, and the fixture is made from five' % len(N))
+    first, third, fourth, fifth, last = N[0], N[2], N[3], N[4], N[-1]
+    cuts = [B[n][0] for n in N[1:5]]                              # the starts of beats two to five: two plain cuts and two seams
     with open(os.path.join(d, 'out', 'timeline.json'), 'w', encoding='utf-8') as fh:
-        json.dump({'total': 32.3, 'cuts': [7.4, 12.4, 18.6, 28.2], 'seams': [{'cut': 12.4}, {'cut': 28.2}], 'phases': []}, fh)
+        json.dump({'total': B[last][1], 'cuts': cuts, 'seams': [{'cut': cuts[1]}, {'cut': cuts[3]}], 'phases': []}, fh)
     with open(os.path.join(d, 'out', 'qa.log'), 'w', encoding='utf-8') as fh:
         fh.write('QA  out/Acme_Monday_Film.mp4\n  container          PASS  1920x1080 30/1\n  duration           PASS  film 33.10 s vs narration 32.30 s\n'
-                 '  claims traced      FAIL  unbacked [\'counts them by region\']\n  seam ledger        PASS  2 rows\n  CREDIT             PASS  "Crafted with FDE Demo Builder · by Ahmed Awan" on the end screen (mandatory)\n\nFAILED: claims traced  (1 failed)\n')
-    for n, col in ((1, (8, 42, 52)), (3, (238, 239, 241)), (4, (238, 239, 241))):
+                 '  claims traced      FAIL  unbacked [\'a phrase that no source backs\']\n  seam ledger        PASS  2 rows\n  CREDIT             PASS  "Crafted with FDE Demo Builder · by Ahmed Awan" on the end screen (mandatory)\n\nFAILED: claims traced  (1 failed)\n')
+    for n, col in ((first, (8, 42, 52)), (third, (238, 239, 241)), (fourth, (238, 239, 241))):
         im = Image.new('RGB', (1280, 720), col); dr = ImageDraw.Draw(im)
         dr.rectangle([80, 80, 1200, 640], outline=(229, 107, 94), width=6); dr.text((100, 100), 'synthetic tap %02d' % n, fill=(120, 120, 120))
         im.save(os.path.join(d, 'out', 'taps', '%02d_tap.jpg' % n), quality=85)
-    Image.new('RGB', (1280, 720), (32, 74, 86)).save(os.path.join(d, 'out', 'taps', 't28.0.jpg'), quality=85)     # → beat 05 (26.5–31.3 s) by time
-    # first/last frame pairs (gates/snapshot.py --pairs shape): title → beat 01, two notebook segments → beat 03, close → beat 06
+    mid5 = (B[fifth][0] + B[fifth][1]) / 2.0                      # a tap named by its time: the middle of the fifth beat
+    Image.new('RGB', (1280, 720), (32, 74, 86)).save(os.path.join(d, 'out', 'taps', 't%.1f.jpg' % mid5), quality=85)
+    # first/last frame pairs (gates/snapshot.py --pairs shape): title → the first beat, two notebook segments → the third, close → the last
     pd = os.path.join(d, 'out', 'pairs'); os.makedirs(pd, exist_ok=True)
     rows = []
-    for lab, t0, t1, static in (('title', 0.0, 7.4, False), ('nb', 13.6, 17.0, False), ('nb_2', 17.0, 21.8, True), ('close', 31.3, 35.4, False)):
+    mid3 = round((B[third][0] + B[third][1]) / 2.0, 1)
+    for lab, t0, t1, static in (('title', B[first][0], B[first][1], False), ('nb', B[third][0], mid3, False), ('nb_2', mid3, B[third][1], True),
+                                ('close', B[last][0], B[last][1], False)):
         row = {'label': lab, 't0': t0, 't1': t1, 'changed_pct': 0.1 if static else 12.0, 'static': static}
         for side, t, col in (('start', t0 + 0.1, (40, 60, 80)), ('end', t1 - 0.1, (200, 120, 90))):
             f = os.path.join(pd, '%s_%s.jpg' % (lab, side))
             im = Image.new('RGB', (960, 540), col); ImageDraw.Draw(im).text((20, 20), '%s %s' % (lab, side), fill=(255, 255, 255)); im.save(f, quality=80)
             row[side] = {'t': round(t, 3), 'file': f}
         rows.append(row)
-    json.dump({'total': 35.4, 'pairs': rows, 'errors': [], 'ok': True}, open(os.path.join(pd, 'pairs.json'), 'w'))
+    json.dump({'total': B[last][1], 'pairs': rows, 'errors': [], 'ok': True}, open(os.path.join(pd, 'pairs.json'), 'w'))
     return d
+
+
+def _template_beats(d):
+    """{beat number: (t0, t1)} read from the headings of the project's STORYBOARD.md ("## Beat 03 — Name (19.7–29.5, ~9.8 s)")."""
+    heads = re.findall(r'(?m)^## Beat (\d+)\b[^\n(]*\((\d+(?:\.\d+)?)\s*[–-]\s*(\d+(?:\.\d+)?)', _read(os.path.join(d, 'STORYBOARD.md')) or '')
+    return {int(n): (float(a), float(b)) for n, a, b in heads}
 
 
 def selftest():
@@ -834,18 +901,29 @@ def selftest():
     p2 = build(d); h2 = p2['sha256']
     t(h1 == h2, 'deterministic: two builds byte-identical (sha256 %s…, %d KB)' % (h1[:12], p1['bytes'] // 1024))
     html = _read(p1['out_html'])
-    t(len(p1['taps']) == 4 and '5' in p1['taps'] and '1' in p1['taps'], 'taps mapped by number (01,03,04) and by time (t28.0 → beat 05): %s' % sorted(p1['taps']))
+    # what the rows below expect is read from the files the fixture copied: the beats of the storyboard (the fixture sits on
+    # the first, third, fourth, fifth and last), its still-open items, the phrases of claims.json, the licences of the ledger
+    B = _template_beats(d)
+    N = sorted(B)
+    first, third, fourth, fifth, last = N[0], N[2], N[3], N[4], N[-1]
+    t(sorted(p1['taps']) == sorted(str(n) for n in (first, third, fourth, fifth)),
+      'taps mapped by number (beats %02d, %02d, %02d) and by time (the middle of beat %02d): %s' % (first, third, fourth, fifth, sorted(p1['taps'])))
     t('http://' not in html.replace('http://www.w3.org', '') and 'https://' not in html.split('<body>')[0] and html.count('data:image/jpeg') == 4 + 6, 'offline: 4 embedded taps + 6 pair frames, no external request in the head')
     t(any(f['level'] == 'fail' and 'claims traced' in f['text'] for f in p1['flags']), 'honesty flags: the failing claims gate is a FAIL flag')
-    t(any('UNKNOWN' in f['text'] for f in p1['flags']) is False and any('still open' in f['text'] for f in p1['flags']), 'honesty flags: licensed ledger clean, still-open item listed')
+    unlicensed = [r for r in p1['ledger'] or [] if (r.get('licence') or {}).get('name', 'UNKNOWN') == 'UNKNOWN' or (r.get('licence') or {}).get('commercial_ok') is False]
+    still_open = SB.parse(_read(os.path.join(d, 'STORYBOARD.md')))['sections']['still_open'] if SB else []
+    t(p1['ledger'] and sum(1 for f in p1['flags'] if f['text'].startswith('ledger: ')) == len(unlicensed)
+      and sum(1 for f in p1['flags'] if f['text'].startswith('still open: ')) == len(still_open),
+      'honesty flags: one for each asset of the copied ledger with no licence for the use (%d) and one for each still-open item of the storyboard (%d)' % (len(unlicensed), len(still_open)))
     t(p1['qa'] and len(p1['qa']['gates']) == 5 and sum(1 for g in p1['qa']['gates'] if not g['ok']) == 1, 'qa log parsed: 5 gates, 1 FAIL')
-    t('Which regions missed their on-time delivery target last week?' in html and 'class="chip claim"' in html, 'claims table + per-beat claim chips rendered')
+    phrases = [c['phrase'] for c in (_load_json(os.path.join(d, 'claims.json'), {}) or {}).get('claims', []) if isinstance(c, dict) and c.get('phrase')]
+    t(phrases and all(_esc(p) in html for p in phrases) and 'class="chip claim"' in html, 'claims table (the %d phrases of the copied claims.json) + per-beat claim chips rendered' % len(phrases))
     t('class="ruler"' in html and html.count('class="cut"') == 2 and html.count('class="seam"') == 2, 'timeline ruler: 2 plain cuts + 2 seam cuts')
     # serve + POST comments
     srv = make_server(os.path.dirname(p1['out_html']), p1['comments_path'], port=0)
     th = threading.Thread(target=srv.serve_forever, daemon=True); th.start()
     port = srv.server_address[1]
-    payload = json.dumps({'pack': p1['id'], 'comments': [{'beat': 3, 'by': 'Reviewer', 'text': 'push lands late', 'status': 'open', 'at': '2026-01-01 09:00'}]}).encode('utf-8')
+    payload = json.dumps({'pack': p1['id'], 'comments': [{'beat': third, 'by': 'Reviewer', 'text': 'push lands late', 'status': 'open', 'at': '2026-01-01 09:00'}]}).encode('utf-8')
     GOOD = {'Content-Type': 'application/json', 'Origin': 'http://127.0.0.1:%d' % port, 'X-Review-Token': srv.token}
 
     def post(path, body, headers, host=None):
@@ -869,22 +947,23 @@ def selftest():
         get_bad = e.code
     srv.shutdown(); srv.server_close()
     saved = _load_json(p1['comments_path'], {})
-    t(code == 200 and resp.strip() == '1 comments' and saved.get('comments', [{}])[0].get('beat') == 3 and b'name="review-token"' in got and srv.token.encode() in got,
+    t(code == 200 and resp.strip() == '1 comments' and saved.get('comments', [{}])[0].get('beat') == third and b'name="review-token"' in got and srv.token.encode() in got,
       '--serve: a same-origin POST with the session token saved comments.json; GET served the pack with the token embedded (%d bytes)' % len(got))
     t((bad_host, bad_origin, no_token, wrong_token, text_body, get_bad) == (403, 403, 403, 403, 403, 403),
       '--serve refuses: wrong Host %d · wrong Origin %d · missing token %d · wrong token %d · text/plain body %d · GET with wrong Host %d' % (bad_host, bad_origin, no_token, wrong_token, text_body, get_bad))
     p3 = build(d)
     t('push lands late' in _read(p3['out_html']), 'rebuilt pack embeds the saved comment')
     # first/last frame pairs mapped to beats + approvals round trip
-    pr = p1['pairs']
-    t(pr and sorted(k for k in pr if k != 'unmapped') == ['1', '3', '6'] and pr['3']['labels'] == ['nb', 'nb_2'] and pr['3']['static'] is True
-      and abs(pr['3']['start']['t'] - 13.7) < 1e-6 and abs(pr['3']['end']['t'] - 21.7) < 1e-6, 'pairs: segments mapped to beats 01/03/06; beat 03 opens on nb START, leaves on nb_2 END (%s)' % sorted(pr or {}))
+    pr, k3 = p1['pairs'], str(third)
+    t(pr and sorted(k for k in pr if k != 'unmapped') == sorted(str(n) for n in (first, third, last)) and pr[k3]['labels'] == ['nb', 'nb_2'] and pr[k3]['static'] is True
+      and abs(pr[k3]['start']['t'] - (B[third][0] + 0.1)) < 1e-6 and abs(pr[k3]['end']['t'] - (B[third][1] - 0.1)) < 1e-6,
+      'pairs: segments mapped to beats %02d/%02d/%02d; beat %02d opens on nb START, leaves on nb_2 END (%s)' % (first, third, last, third, sorted(pr or {})))
     t(html.count('class="pair"') == 3 and html.count('<button type="button" data-beat=') == 6 and 'Approve end' in html, 'pairs rendered: 3 beats x (start | end) with 6 Approve buttons')
-    t(any('END frame not approved' in f['text'] and f['beat'] == 6 for f in p1['flags']) and any('nothing moved' in f['text'] and f['beat'] == 3 for f in p1['flags']), 'honesty flags: unapproved END and a static shot are warnings')
+    t(any('END frame not approved' in f['text'] and f['beat'] == last for f in p1['flags']) and any('nothing moved' in f['text'] and f['beat'] == third for f in p1['flags']), 'honesty flags: unapproved END and a static shot are warnings')
     srv2 = make_server(os.path.dirname(p1['out_html']), p1['comments_path'], port=0, approvals_path=p1['approvals_path'])
     th2 = threading.Thread(target=srv2.serve_forever, daemon=True); th2.start()
     port2 = srv2.server_address[1]
-    apl = json.dumps({'pack': p1['id'], 'approvals': [{'beat': 1, 'start': True, 'end': True, 'by': 'R', 'at': '2026-01-01 09:00'}, {'beat': 3, 'end': True, 'by': 'R', 'at': '2026-01-01 09:01'}]}).encode('utf-8')
+    apl = json.dumps({'pack': p1['id'], 'approvals': [{'beat': first, 'start': True, 'end': True, 'by': 'R', 'at': '2026-01-01 09:00'}, {'beat': third, 'end': True, 'by': 'R', 'at': '2026-01-01 09:01'}]}).encode('utf-8')
     GOOD2 = {'Content-Type': 'application/json', 'Origin': 'http://localhost:%d' % port2, 'X-Review-Token': srv2.token}
     resp2 = urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:%d/approvals' % port2, data=apl, headers=dict(GOOD2, Host='localhost:%d' % port2), method='POST'), timeout=5).read().decode('utf-8')
     bad = None
@@ -895,12 +974,14 @@ def selftest():
     srv2.shutdown(); srv2.server_close()
     t(resp2.strip() == '2 approvals' and os.path.exists(p1['approvals_path']) and bad == 400, 'POST /approvals saved approvals.json; a malformed beat is refused (400)')
     p4 = build(d)
-    t(len(p4['approvals']['approvals']) == 2 and p4['approvals']['approvals'][1]['beat'] == 3 and '2/3 END approved' in _read(p4['out_html']) and not any('END frame not approved' in f['text'] and f['beat'] in (1, 3) for f in p4['flags']),
+    t(len(p4['approvals']['approvals']) == 2 and p4['approvals']['approvals'][1]['beat'] == third and '2/3 END approved' in _read(p4['out_html'])
+      and not any('END frame not approved' in f['text'] and f['beat'] in (first, third) for f in p4['flags']),
       'rebuilt pack carries the approvals (2/3 END approved) and drops their flags')
     if SB:
         man4 = SB.parse(_read(os.path.join(d, 'STORYBOARD.md')))
         E_a = SB.check(man4, autonomous=True, build=True, approvals=SB.load_approvals(p4['approvals_path']))[0]
-        t(any('beat 06: END frame not approved' in e for e in E_a) and not any('beat 01: END' in e or 'beat 03: END' in e for e in E_a), 'storyboard.py check --build reads the same approvals.json and refuses on beat 06')
+        t(any('beat %02d: END frame not approved' % last in e for e in E_a) and not any('beat %02d: END' % first in e or 'beat %02d: END' % third in e for e in E_a),
+          'storyboard.py check --build reads the same approvals.json and refuses on beat %02d' % last)
     # lock refuses while open, then signs off
     sbp = os.path.join(d, 'STORYBOARD.md')
     ok1, msg1, _ = lock_storyboard(sbp, 'Reviewer', '2026-01-02', p3['out_html'], saved)
@@ -912,6 +993,18 @@ def selftest():
     ok3, _, _ = lock_storyboard(sbp, 'Reviewer', '2026-01-03', p3['out_html'], saved)
     sbt = _read(sbp)
     t(ok3 and sbt.count('signed off by') == 1 and '2026-01-03' in sbt, 'lock is idempotent (re-sign replaces the bullets)')
+    t(not re.search(r'(?m)^\s*-\s*(film|script):', sbt.split('## Locked', 1)[1]), 'a lock that is given no film and no script names none (the bullets of 5.2.6)')
+    film_x, script_x = os.path.join(d, 'out', 'Acme_Monday_Film.mp4'), os.path.join(d, 'vo_script.py')
+    os.makedirs(os.path.dirname(film_x), exist_ok=True)
+    open(film_x, 'wb').write(b'the film that was signed off'); open(script_x, 'w', encoding='utf-8').write('SCENES = {}\n')
+    with open(sbp, 'a', encoding='utf-8') as fh:
+        fh.write('- script: the long cut, as read aloud on Monday\n')
+    ok4, _, _ = lock_storyboard(sbp, 'Reviewer', '2026-01-04', p3['out_html'], saved, film=film_x, script=script_x)
+    ok5, _, _ = lock_storyboard(sbp, 'Reviewer', '2026-01-05', p3['out_html'], saved, film=film_x, script=os.path.join(d, 'no_such_script.py'))
+    sbt = _read(sbp)
+    t(ok4 and ok5 and sbt.count('- film: Acme_Monday_Film.mp4 · sha256 %s' % hashlib.sha256(b'the film that was signed off').hexdigest()[:12]) == 1
+      and '- script: vo_script.py · sha256' not in sbt and '- script: the long cut, as read aloud on Monday' in sbt and sbt.count('signed off by') == 1,
+      'lock names the film and the script by sha256 when they are given; signing again replaces those bullets and leaves a person\'s own "- script:" line')
     if SB:
         E, W = SB.check(SB.parse(sbt), autonomous=False)[:2]
         t(not any('Locked' in e for e in E), 'storyboard.py check accepts the locked plan')
@@ -919,7 +1012,59 @@ def selftest():
     e = tempfile.mkdtemp(prefix='review_pack_empty_')
     pe = build(e)
     t(pe['bytes'] > 2000 and 'STORYBOARD.md not found' in str(pe['storyboard']['warnings']), 'empty project: pack still builds (%d bytes) with missing-artefact cards' % pe['bytes'])
-    print('selftest %s  (%s)' % ('PASS' if ok else 'FAIL', d))
+    t('Sound sheet' not in html and 'a held product screen' not in html, 'a project with no sound sheet and no camera policy gets the pack it got on 5.2.6: no sound section, a static shot is a slide')
+    # ---- v5.3: a locked camera, a `vo: @script` beat, the claims / labels / ledger rows among the honesty gates, the sound sheet
+    from PIL import Image
+    v = tempfile.mkdtemp(prefix='review_pack_v53_')
+
+    def put(rel, text):
+        p = os.path.join(v, rel); os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, 'w', encoding='utf-8', newline='\n') as fh:
+            fh.write(text)
+    put('STORYBOARD.md', '---\ntitle: Acme Monday\nversion: 1\nname: film\n---\n\n## Beat 01 — The question (0.0–6.0, ~6.0 s)\n- phase: hook\n- real: recreated\n'
+                         '- vo: "Every Monday the operations lead asks which regions ran late."\n\n## Beat 02 — The notebook (6.0–14.0, ~8.0 s)\n- phase: nb\n- real: recorded\n- clip: nb\n- vo: @script\n')
+    put('vo_script.py', 'SCENES = {"film": {"phases": [{"name": "hook", "voice": "narrator", "text": "Every Monday the operations lead asks which regions ran late."},\n'
+                        '    {"name": "nb", "voice": "analyst", "text": "The notebook counts the late orders by region."}]}}\nPLACED = {}\n')
+    put('claims.json', json.dumps({'claims': [{'phrase': 'counts the late orders by region', 'source': 'notebook Part 2 output'}]}))
+    put('out/qa.log', 'QA  out/Acme_Monday_Film.mp4\n  absolutes          FAIL  no sourced claim around: "fastest" in nb#1\n  voice licence      FAIL  2 narration files are cleared for internal and customer only\n'
+                      '  luma steps         FAIL  a brightness step at 6.03 s\n  CREDIT             PASS  on the end screen\n\nFAILED: absolutes, voice licence, luma steps  (3 failed)\n')
+    put('out/sound_sheet.txt', 'SOUND SHEET  Acme_Monday_Film.mp4\n  2 narration sentences <at> 2.31 words a second\n')
+    rows = []
+    for lab, t0, t1, static in (('title', 0.0, 6.0, False), ('nb', 6.0, 14.0, True)):
+        row = {'label': lab, 't0': t0, 't1': t1, 'changed_pct': 0.1 if static else 12.0, 'static': static}
+        for side, tt in (('start', t0 + 0.1), ('end', t1 - 0.1)):
+            f = os.path.join(v, 'out', 'pairs', '%s_%s.jpg' % (lab, side))
+            os.makedirs(os.path.dirname(f), exist_ok=True)
+            Image.new('RGB', (320, 180), (238, 239, 241)).save(f, quality=80)
+            row[side] = {'t': round(tt, 3), 'file': f}
+        rows.append(row)
+    put('out/pairs/pairs.json', json.dumps({'total': 14.0, 'pairs': rows, 'errors': [], 'ok': True}))
+    put('film.json', json.dumps({'name': 'film', 'product_camera': 'locked'}))
+    pv = build(v)
+    hv = _read(pv['out_html'])
+    fl = [(f['level'], f['text']) for f in pv['flags']]
+    t(any(lv == 'fail' and 'gate absolutes FAILED' in tx for lv, tx in fl) and any(lv == 'fail' and 'gate voice licence FAILED' in tx for lv, tx in fl)
+      and not any('luma steps' in tx for _, tx in fl), 'honesty flags: a failing claims row and a failing ledger row are FAIL flags; a picture gate is not an honesty flag')
+    t(any(lv == 'info' and 'beat 02' in tx and 'a held product screen on a locked camera' in tx for lv, tx in fl) and not any('nothing moved' in tx for _, tx in fl),
+      'a locked film: a recorded beat whose first and last frame are the same picture is a held screen (info), not a slide')
+    t('The notebook counts the late orders by region.' in hv and '“@script”' not in hv and hv.count('class="chip claim"') == 1 and '<td>02</td>' in hv,
+      'a beat that says `vo: @script` shows its line from vo_script.py, and its claim is found on that beat')
+    t('<h2>Sound sheet (measured, not heard)</h2>' in hv and '<pre class="sheet">SOUND SHEET  Acme_Monday_Film.mp4' in hv and '&lt;at&gt;' in hv, 'the sound sheet is in the pack, as written and escaped')
+    put('film.json', json.dumps({'name': 'film'}))
+    t(any(lv == 'warn' and 'beat 02' in tx and 'nothing moved' in tx for lv, tx in [(f['level'], f['text']) for f in build(v)['flags']]),
+      'the same film with no camera policy: the static shot is flagged as before')
+    # ---- a project folder named with [ and ]: the folder part of the listing is not a pattern, so the tap pictures are found
+    b = os.path.join(tempfile.mkdtemp(prefix='review_pack_brackets_'), 'acme [draft]')
+    os.makedirs(os.path.join(b, 'out', 'taps'))
+    for tap in ('01.jpg', 't7.5.png'):
+        Image.new('RGB', (64, 36), (238, 239, 241)).save(os.path.join(b, 'out', 'taps', tap))
+    in_brackets = find_taps(b, [{'number': 1, 't0': 0.0, 't1': 6.0}, {'number': 2, 't0': 6.0, 't1': 14.0}])
+    t(sorted(in_brackets) == [1, 2] and os.path.basename(in_brackets[2]) == 't7.5.png',
+      'a project in a folder named "acme [draft]": the tap pictures are found by number and by time (%s)' % sorted(in_brackets))
+    import shutil
+    for tmp_dir in (d, e, v, os.path.dirname(b)):
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+    print('selftest %s' % ('PASS' if ok else 'FAIL'))
     return 0 if ok else 1
 
 
@@ -960,7 +1105,11 @@ def main(argv=None):
             date = datetime.date.today().isoformat()
         if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', date):
             print('--date must be YYYY-MM-DD', file=sys.stderr); return 2
-        ok, msg, open_c = lock_storyboard(os.path.join(project, 'STORYBOARD.md'), a.by, date, out_html if os.path.exists(out_html) else None, _load_json(comments_path, {}), a.force)
+        cfg = _load_json(os.path.join(project, 'film.json'), {})
+        cfg = cfg if isinstance(cfg, dict) else {}
+        film_path = os.path.abspath(a.film) if a.film else (os.path.join(project, str(cfg['output'])) if cfg.get('output') else None)
+        ok, msg, open_c = lock_storyboard(os.path.join(project, 'STORYBOARD.md'), a.by, date, out_html if os.path.exists(out_html) else None, _load_json(comments_path, {}), a.force,
+                                          film=film_path, script=os.path.join(project, 'vo_script.py'))
         if a.json:
             print(json.dumps({'ok': ok, 'message': msg, 'open': open_c}, indent=1, ensure_ascii=False))
         else:

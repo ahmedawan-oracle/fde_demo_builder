@@ -47,10 +47,15 @@ async function main() {
 
   // mux narration if provided, else keep silent raw as the output
   if (vo && fs.existsSync(vo)) {
+    // the delivery colour policy (colour.py beside this script); a project scaffolded before 5.3 has none and keeps the 5.2.6 arguments
+    const tool = path.join(__dirname, "colour.py");
+    const COLOUR = fs.existsSync(tool)
+      ? JSON.parse(spawnSync("python", [tool, "args", "video", "--src", raw, "--json"], { encoding: "utf8" }).stdout)
+      : { vf: "format=yuv420p", enc: ["-pix_fmt", "yuv420p"] };
     spawnSync("ffmpeg", ["-y", "-i", raw, "-i", vo,
-      "-filter_complex", "[1:a]adelay=150:all=1,apad[a]",
-      "-map", "0:v", "-map", "[a]", "-c:v", "libx264", "-preset", "medium", "-crf", "19",
-      "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+      "-filter_complex", `[0:v]${COLOUR.vf}[v];[1:a]adelay=150:all=1,apad[a]`,
+      "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "medium", "-crf", "19",
+      ...COLOUR.enc, "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
       "-shortest", out], { stdio: "inherit" });
     fs.unlinkSync(raw);
   } else {

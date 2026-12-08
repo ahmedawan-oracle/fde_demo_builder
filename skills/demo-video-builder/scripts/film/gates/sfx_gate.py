@@ -32,6 +32,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -111,7 +112,9 @@ def run(ctx):
     else:
         cues = plan.get('cues', [])
         vo = os.path.join(P, 'vo_%s.mp3' % name)
-        words, phases = ctx.get('words'), ctx.get('vo_phases')
+        # v5.3: on a second-language cut ctx['words'] is the picture's clock and ctx['spoken'] holds what the voice says;
+        # the guard protects spoken words. Without a variant the two are one
+        words, phases = ctx.get('spoken') or ctx.get('words'), ctx.get('vo_phases')
         if words is None:
             res.append(('sfx word-safe', False, 'vo/%s_words.json missing: the guard cannot be re-measured' % name))
         else:
@@ -250,6 +253,13 @@ def _selftest():
     check('bad plan: dropped list shows as WARN', 'WARN 1 cue' in R['sfx word-safe'][1])
     check('bad plan: two impacts in one act fail', not R['sfx one impact'][0] and 'open' in R['sfx one impact'][1], R['sfx one impact'][1])
     check('hot stem (-10 dBFS) fails level', not R['sfx level'][0], R['sfx level'][1])
+    # a second-language cut: ctx['words'] is the picture's clock, ctx['spoken'] what the voice says. The guard is re-measured on
+    # the spoken tokens; on the picture clock alone the same early tick would pass, because no word is loud at those times
+    off_clock = {k: [dict(w, t=round(w['t'] + 0.25, 3)) for w in v] for k, v in words.items()}
+    R = {n: (o, d) for n, o, d in run(dict(ctx, words=off_clock, spoken=words))}
+    check('variant: the guard is measured on the spoken tokens', not R['sfx word-safe'][0] and 'kpi:land' in R['sfx word-safe'][1] and ' vs 16/16 loud word onsets' in R['sfx word-safe'][1], R['sfx word-safe'][1])
+    R = {n: (o, d) for n, o, d in run(dict(ctx, words=off_clock))}
+    check('variant: the picture clock alone would miss it', R['sfx word-safe'][0] and ' vs 0/16 loud word onsets' in R['sfx word-safe'][1], R['sfx word-safe'][1])
     # forced: the same early tick pinned by the author ("force": true -> forced: true) is a WARN, not a failure
     pinned = [dict(bad[0], forced=True)] + good[1:]
     plan_and_stem(pinned, -20.0)
@@ -261,10 +271,18 @@ def _selftest():
     # pure helpers
     check('word_safe pure: gap 0.149 flagged, 0.151 clean', word_safe([{'t': 2.149, 'id': 'a', 'sfx': 'tick'}], [2.0], 0.15) and not word_safe([{'t': 2.151, 'id': 'a', 'sfx': 'tick'}], [2.0], 0.15))
     check('impacts_per_act counts only impact-low', impacts_per_act([{'act': 'a', 'sfx': 'impact-low'}, {'act': 'a', 'sfx': 'snap'}, {'act': 'b', 'sfx': 'impact-low'}]) == {'a': 1, 'b': 1})
-    # skips
-    R = {n: (o, d) for n, o, d in run({'project': tempfile.mkdtemp(prefix='sfxnone_'), 'cfg': {'name': 'x'}, 'qa': {}})}
+    # skips: an empty project, made inside the scratch folder so that one folder holds everything this selftest writes
+    R = {n: (o, d) for n, o, d in run({'project': tempfile.mkdtemp(prefix='sfxnone_', dir=tmp), 'cfg': {'name': 'x'}, 'qa': {}})}
     check('no sfx configured -> all rows skipped PASS', all(o for o, _ in R.values()) and all('skipped' in d for _, d in R.values()))
-    print('\n%s  (%d/%d, %.1f s)  %s' % ('SELFTEST PASS' if ok else 'SELFTEST FAIL', sum(1 for _, c in rows if c), len(rows), time.time() - T0, tmp))
+    if ok:                                                # the scratch folder goes after a clean run; a failed row keeps it and prints where it is
+        for _ in range(3):                                # tried again when another program still holds one of its files
+            shutil.rmtree(tmp, ignore_errors=True)
+            if not os.path.exists(tmp):
+                break
+            time.sleep(0.3)
+        check('the scratch folder is removed after a clean run', not os.path.exists(tmp))
+    print('\n%s  (%d/%d, %.1f s)  %s' % ('SELFTEST PASS' if ok else 'SELFTEST FAIL', sum(1 for _, c in rows if c), len(rows), time.time() - T0,
+                                         'scratch folder removed' if ok else 'the scratch folder is kept: ' + tmp))
     return 0 if ok else 1
 
 

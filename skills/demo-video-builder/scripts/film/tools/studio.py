@@ -97,6 +97,7 @@ CAPTION_KEEPOUT = 0.17                                # bottom 17 % of the stage
 SEAM_DEFAULTS = {                                     # lib/seams.js measured defaults (exitDur, entryDur)
     'cut-the-curve': (0.34, 0.42), 'combined': (0.34, 0.42), 'rack-focus': (0.34, 0.42), 'waterfall': (0.34, 0.42),
     'zoom-through': (0.20, 0.50), 'inverse zoom-through': (0.21, 0.49),
+    'dissolve': (0.5, 0.0), 'cut': (0.0, 0.0),        # v5.3: a dissolve ends on its cut (0.5 s unless the row gives "dur"); a plain cut has no window
 }
 WATCH_SKIP = {'out', 'node_modules', '.git', '__pycache__', 'vo', 'broll', 'music', 'sfx'}
 BEAT_HEAD = re.compile(r'^##\s*Beat\s+(\d+)\s*[—–-]+\s*(.*?)\s*\((\d+(?:\.\d+)?)\s*[–—-]\s*(\d+(?:\.\d+)?)', re.I)
@@ -143,11 +144,16 @@ def load_timing(project, name):
 
 
 def _norm(s):
-    return re.sub(r'[^a-z0-9]', '', str(s).lower())
+    """The comparison form of a narration word: the twin of norm() in lib/timeline.js (v5.3). Letters, their combining
+    marks and digits of any script, full-width forms folded, lower case; an ASCII word reads as it did on 5.2."""
+    import unicodedata
+    keep = lambda t: ''.join(c for c in t if unicodedata.category(c)[0] in 'LMN')
+    return keep(unicodedata.normalize('NFKC', keep(str(s))).lower())
 
 
 class Clock(object):
-    """P[phase], P[phase_end], wt(phase, word, n) — the same arithmetic as lib/timeline.js."""
+    """P[phase], P[phase_end], wt(phase, word, n) — the same arithmetic as lib/timeline.js. A word with no letter and no
+    digit finds only a token spelled exactly like it, as TX.find() does (tools/lang_clock.py find_word is its tested twin)."""
 
     def __init__(self, timing):
         self.P = {}
@@ -158,9 +164,9 @@ class Clock(object):
         self.total = timing['total']
 
     def wt(self, phase, word, n=1):
-        want, k = _norm(word), 0
+        want, raw, k = _norm(word), str(word).strip(), 0
         for x in self.W.get(phase, []):
-            if _norm(x['w']) == want:
+            if (_norm(x['w']) == want) if want else (raw != '' and str(x['w']).strip() == raw):
                 k += 1
                 if k == n:
                     return self.P.get(phase, 0.0) + float(x['t'])
@@ -240,10 +246,14 @@ def load_seams(project, clock):
             cut = resolve_cue(s.get('cut'), clock)
             if cut is None:
                 continue
-            tech = s.get('technique', 'cut-the-curve')
+            # a row that names only its type is one of the two v5.3 joins: {"type": "dissolve"}, {"type": "plain"}. Any
+            # other row is read as on 5.2.6: the technique it gives, or cut-the-curve when it gives none
+            tech = s.get('technique', {'dissolve': 'dissolve', 'plain': 'cut'}.get(s.get('type'), 'cut-the-curve'))
             ex, en = SEAM_DEFAULTS.get(tech, SEAM_DEFAULTS['cut-the-curve'])
             o = s.get('opts') or {}
             ex, en = float(o.get('exitDur', ex)), float(o.get('entryDur', en))
+            if tech == 'dissolve' and isinstance(s.get('dur'), (int, float)) and not isinstance(s['dur'], bool) and s['dur'] > 0:
+                ex = float(s['dur'])                             # the window of a dissolve is its own length, ending on the cut
             rows.append({'id': s.get('id', ''), 'cut': cut, 't0': round(cut - ex, 4), 't1': round(cut + en, 4),
                          'technique': tech, 'act': s.get('act', ''), 'source': 'seams.json'})
     return sorted(rows, key=lambda r: r['cut'])
@@ -312,7 +322,7 @@ def watched_files(project):
     walk('scenes')
     walk('lib')
     for pat in ('timing*.js', 'seams.json', 'STORYBOARD.md', 'film.json', 'clips.json', 'broll/clips.js'):
-        for p in glob.glob(os.path.join(project, pat)):
+        for p in glob.glob(os.path.join(glob.escape(project), pat)):      # only the folder part is escaped: a project in "acme [draft]" is read as any other
             try:
                 out[os.path.relpath(p, project).replace('\\', '/')] = os.stat(p).st_mtime_ns
             except OSError:
@@ -337,7 +347,7 @@ def manifest(project, scene_override=None):
                    'action_safe': [round(STAGE[0] * ACTION_SAFE), round(STAGE[1] * ACTION_SAFE), round(STAGE[0] * (1 - 2 * ACTION_SAFE)), round(STAGE[1] * (1 - 2 * ACTION_SAFE))]},
         'scene_exists': os.path.exists(os.path.join(project, cfg['scene'])),
         'renderer': find_renderer(project) is not None, 'lint': find_lint(project) is not None,
-        'watched': sorted(files.keys()), 'taps': sorted(os.path.basename(p) for p in glob.glob(os.path.join(project, 'out', 'taps', 'tap_f*.png'))),
+        'watched': sorted(files.keys()), 'taps': sorted(os.path.basename(p) for p in glob.glob(os.path.join(glob.escape(os.path.join(project, 'out', 'taps')), 'tap_f*.png'))),
     }
     return m
 
@@ -673,7 +683,10 @@ def make_fixture(root):
         fh.write('window.PHASES=%s;\nwindow.WORDS=%s;\n' % (json.dumps(phases), json.dumps(words)))
     with open(os.path.join(root, 'seams.json'), 'w', encoding='utf-8') as fh:
         json.dump({'seams': [{'id': 'a->b', 'cut': 'P.b', 'technique': 'cut-the-curve'},
-                             {'id': 'word', 'cut': "wt(b, 'One', 2) - 0.25", 'technique': 'zoom-through', 'opts': {'entryDur': 0.6}}]}, fh)
+                             {'id': 'word', 'cut': "wt(b, 'One', 2) - 0.25", 'technique': 'zoom-through', 'opts': {'entryDur': 0.6}},
+                             {'id': 'fade', 'cut': 'P.b + 1.2', 'type': 'dissolve', 'technique': 'dissolve', 'dur': 0.6},
+                             {'id': 'fade-default', 'cut': 'P.b + 2.4', 'type': 'dissolve'},
+                             {'id': 'plain', 'cut': 'P.b + 2.8', 'type': 'plain', 'technique': 'cut'}]}, fh)
     with open(os.path.join(root, 'STORYBOARD.md'), 'w', encoding='utf-8') as fh:
         fh.write('---\ntitle: fixture\n---\n\n## Beat 01 — Hook (0.0–3.0, ~3.0 s)\n- vo: "Every Monday"\n\n## Beat 02 — Answer (3.0–6.0, ~3.0 s)\n- vo: "One answer"\n')
 
@@ -697,9 +710,32 @@ def selftest(with_tap=False, node_path=None):
         seams = {s['id']: s for s in m1['seams']}
         check(abs(seams['a->b']['cut'] - 3.0) < 1e-6 and abs(seams['a->b']['t0'] - 2.66) < 1e-6 and abs(seams['a->b']['t1'] - 3.42) < 1e-6, 'P.b cue -> 3.0, cut-the-curve window 2.66..3.42')
         check(abs(seams['word']['cut'] - 4.75) < 1e-6 and abs(seams['word']['t1'] - 5.35) < 1e-6, "wt(b,'One',2) - 0.25 -> 4.75, opts.entryDur 0.6 honoured")
+        check(abs(seams['fade']['t0'] - 3.6) < 1e-6 and abs(seams['fade']['t1'] - 4.2) < 1e-6 and abs(seams['fade-default']['t0'] - 4.9) < 1e-6
+              and abs(seams['fade-default']['t1'] - 5.4) < 1e-6 and seams['fade-default']['technique'] == 'dissolve'
+              and abs(seams['plain']['t0'] - 5.8) < 1e-6 and abs(seams['plain']['t1'] - 5.8) < 1e-6 and seams['plain']['technique'] == 'cut',
+              'a dissolve row gives a window of its "dur" (0.5 s without one) that ends on the cut; a plain cut has no window')
         check(len(m1['beats']) == 2 and m1['beats'][1]['t0'] == 3.0, 'STORYBOARD.md beats parsed (2 beats)')
         check(m1['captions']['box'] == [0, 598, 1280, 122], 'caption lane = bottom 17 % (y >= 598)')
         check(resolve_cue('__import__("os")', Clock(load_timing(root, 'film'))) is None, 'cue resolver rejects non-arithmetic')
+        # a narration word is found by its letters and digits in any script, as lib/timeline.js finds it (the phase starts at 1.0)
+        ck = Clock({'total': 9.0, 'phases': [{'name': 'j', 'start': 1.0, 'dur': 8.0}],
+                    'words': {'j': [{'w': 'Acme', 't': 0.5}, {'w': '注文', 't': 1.5}, {'w': 'を', 't': 2.0}, {'w': '確認。', 't': 2.5},
+                                    {'w': 'café,', 't': 3.0}, {'w': '%', 't': 3.5}, {'w': 'Acme', 't': 4.0}]}})
+        check(ck.wt('j', '確認') == 3.5 and ck.wt('j', 'を') == 3.0 and resolve_cue("wt(j, '注文') + 0.25", ck) == 2.75
+              and ck.wt('j', ''.join(chr(0xfee0 + ord(c)) for c in 'Acme'), 2) == 5.0,      # "Acme" in full-width letters
+              'a word in a script without ASCII letters resolves to its own token, not to the first token of its phase; full-width letters are folded')
+        check(ck.wt('j', 'ACME.') == 1.5 and ck.wt('j', 'acme', 2) == 5.0 and ck.wt('j', 'missing') == 1.0,
+              'an ASCII word resolves as it did on 5.2: case and punctuation do not count, and a word that is not spoken falls back to the phase start')
+        check(ck.wt('j', 'café') == 4.0 and ck.wt('j', 'caf') == 1.0 and ck.wt('j', '%') == 4.5 and ck.wt('j', '—') == 1.0,
+              'a letter outside ASCII counts ("caf" no longer finds the token with the accent), and a word with no letter or digit finds only the same symbol')
+        # a project folder named with [ and ]: the folder part of a listing is not a pattern
+        br = os.path.join(root, 'acme [draft]')
+        make_fixture(br)
+        os.makedirs(os.path.join(br, 'out', 'taps'))
+        open(os.path.join(br, 'out', 'taps', 'tap_f000135.png'), 'wb').close()
+        mb = manifest(br)
+        check(all(f in mb['watched'] for f in ('film.json', 'seams.json', 'STORYBOARD.md', 'scenes/film.html')) and mb['taps'] == ['tap_f000135.png'],
+              'a project in a folder named "acme [draft]": its files are watched and its taps are listed (%d watched, %s)' % (len(mb['watched']), mb['taps']))
         srv = serve(root, host='127.0.0.1', port=0, node_path=node_path, open_browser=False, block=False)
         check(bool(srv), 'server bound on an ephemeral port')
         url = srv['url']

@@ -1,0 +1,17 @@
+{
+ "id": "night-exterior",
+ "intent": "Night outside: deep shadows that still read, a cool sky, lamps that stay warm and do not clip.",
+ "adjust": {
+  "exposure": -0.35,
+  "contrast": 0.14,
+  "shadows": 0.06,
+  "blacks": 0.02,
+  "temperature": -0.25,
+  "saturation": -0.10,
+  "shoulder": 0.50,
+  "split_tone": {"pivot": 0.40, "shadow_tint": [-0.020, 0.0, 0.030], "highlight_tint": [0.026, 0.010, -0.028], "amount": 1.0}
+ },
+ "strength": {"default": 0.5, "min": 0.3, "max": 0.7},
+ "use_for": ["night exterior", "dusk", "street at night", "quay at night"],
+ "never_for": ["product screen", "daylight exterior"]
+}

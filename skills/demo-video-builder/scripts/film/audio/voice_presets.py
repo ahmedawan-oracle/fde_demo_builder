@@ -39,6 +39,21 @@ default). Phrases under 3 s under-read on integrated LUFS, so they are measured 
 (400 ms windows within 42 dB of the peak) and re-based onto LUFS with the offset observed on the long phrases.
 Not a dynamic leveller: a 5–6 dB prosody decline across a sentence is the voice, not a defect.
 
+The 1.2 s spread of a phrase has two readings. `spread_db` (since 5.2) is the fixed grid: windows that do not
+overlap, anchored at the first sample, with the silence inside a window counted, so it follows where the grid
+falls on the pauses. `spread_speech_db` (v5.3) is speech-only: the window slides a thousandth of a second at a
+time and counts only when speech fills 60 % of it (0.72 s), its level is the RMS of that speech, and a take whose
+counted windows cover less than 0.2 s of positions is not judged (None). Speech is the take's word marks when at
+least one of them carries a length. A take with no marks, or with marks none of which carries a length (a film
+voiced before v5.3), is read from its level: a sample is speech when the 50 ms around it are within 42 dB of the
+loudest 400 ms of the take, and both windows slide by the sample, so the reading does not follow where the take
+starts. The step is that small for the same reason: a quiet phrase shorter than the window may be read with a
+little of the louder words beside it, and at a step of 0.1 s how much of them a window held changed with the
+silence before the take (the selftest reads such a take at ten starts: 11.00 dB at each, where a step of 0.1 s
+read 10.25 to 11.00 dB). The two readings are on different scales, so each has its own limit in the row
+`voices even` of gates/audio_gate.py (8 dB for the fixed grid, 12 dB for the speech-only reading), and that row
+says which reading decides for a film.
+
 Band vocabulary: Rumble 20–80 · Weight 80–250 · Mud 250–600 · Middle 600–2k · Presence 2–5k · Edge 5–10k · Air 10–20k.
 Order rule: subtract before you add, level after you filter, relationships (duck/carve) after level, ceiling last.
 """
@@ -58,7 +73,17 @@ import numpy as np
 LUFS_TARGET_STEM = -20.0           # per-phase stem target (the master lifts the whole mix later)
 SHORT_PHRASE_S = 3.0               # under this, integrated LUFS under-reads → speaking-window RMS
 WINDOW_S, RMS_FLOOR_DB = 0.4, 42.0 # speaking windows: 400 ms, within 42 dB of the peak
-SPREAD_WINDOW_S = 1.2              # prosody spread window (4–6 dB normal, ≥ 12 dB defect)
+SPREAD_WINDOW_S = 1.2              # prosody spread window (on the fixed grid: 4–6 dB normal, ≥ 12 dB defect)
+# v5.3 speech-only spread: the same window slides in steps of a thousandth of a second and counts when speech fills
+# 60 % of it (0.72 s); a take whose counted windows cover less than 0.2 s of positions (what three windows a tenth of
+# a second apart cover) is not judged. On this reading about 5 dB is normal prosody, and a phrase end that the voice
+# drops by about 11 dB reads 13 dB (measured on 472 synthesized takes without a dropped phrase, of more than twenty
+# voices: median 5.3 dB, nine in ten under 8.1, 99 in 100 under 9.6, the highest 11.1). Speech is the word marks of
+# the take when one of them carries a length; a mark with no length among them ends 0.03 s before the next word,
+# 0.35 s at most. With no marks, or with marks none of which carries a length, a sample is speech when the 50 ms
+# around it are within 42 dB of the loudest 400 ms of the take.
+SPREAD_STEP_S, SPREAD_FILL, SPREAD_MIN_SLIDE_S = 0.001, 0.6, 0.2
+WORD_GAP_S, WORD_MAX_S, SPEECH_FRAME_S = 0.03, 0.35, 0.05
 _LIM = lambda db: 'alimiter=limit=%.3f:attack=5:release=50:level=false' % (10 ** (db / 20.0))   # limit is LINEAR
 
 
@@ -211,28 +236,144 @@ def window_db(x: np.ndarray, sr: int = 48000, win_s: float = WINDOW_S) -> np.nda
     return 20 * np.log10(np.maximum(rms, 1e-9))
 
 
-def speaking_rms_db(path: str) -> dict:
+def grid_spread_db(x: np.ndarray, sr: int = 48000) -> float:
+    """The 1.2 s spread as measured since 5.2: RMS of the windows that do not overlap, anchored at the first
+    sample; loudest minus quietest of those within 42 dB of the loudest. The silence inside a window counts, so
+    the value follows where the grid falls on the pauses of the take."""
+    w12 = window_db(x, sr, SPREAD_WINDOW_S)
+    sp = w12[w12 > w12.max() - RMS_FLOOR_DB] if w12.size else w12
+    return float(sp.max() - sp.min()) if sp.size > 1 else 0.0
+
+
+def _word_marks(words, dur: float) -> list[tuple[float, float | None]]:
+    """The usable word marks [{'t', 'd', 'w'}] of a take as [(t, length or None)] in time order. A mark whose time is
+    not a finite number is left out, and so is one whose time or length cannot be read as a number at all; a length
+    that is not a finite number above zero is no length. Marks of which one starts after the take has ended belong to
+    another take: none of them is used."""
+    marks = []
+    for w in words if isinstance(words, (list, tuple)) else ():
+        if not isinstance(w, dict):
+            continue
+        try:
+            t = float(w.get('t'))
+            d = float(w['d']) if w.get('d') is not None else None
+        except (TypeError, ValueError, OverflowError):            # OverflowError: a whole number too large for a float
+            continue
+        if math.isfinite(t):
+            marks.append((t, d if d is not None and math.isfinite(d) and d > 0 else None))
+    if any(t > dur + 0.05 for t, _ in marks):
+        return []
+    marks.sort(key=lambda m: m[0])
+    return marks
+
+
+def word_spans(words, dur: float) -> list[tuple[float, float]]:
+    """Speech spans (seconds on the take's own clock, clipped to the take) from its word marks [{'t', 'd', 'w'}]:
+    a word runs from t to t + d; a mark with no length runs to 0.03 s before the next word, 0.35 s at most. A mark
+    whose time is not a finite number is left out. Marks of which one starts after the take has ended belong to
+    another take: none of them is used."""
+    marks = _word_marks(words, dur)
+    spans = []
+    for i, (t, d) in enumerate(marks):
+        if d is not None:
+            end = t + d
+        else:
+            end = min(t + WORD_MAX_S, marks[i + 1][0] - WORD_GAP_S) if i + 1 < len(marks) else t + WORD_MAX_S
+        a, b = max(0.0, t), min(end, dur)
+        if b > a:
+            spans.append((a, b))
+    return spans
+
+
+def speech_mask(x: np.ndarray, sr: int = 48000, words=None) -> tuple[np.ndarray, str]:
+    """Which samples of a take are speech, and how that was decided. 'word marks': the spans of word_spans, when at
+    least one mark of the take carries a length. 'level': a take with no usable marks, or with marks none of which
+    carries a length (5.2 wrote them so; 0.35 s a word at most leaves out the rest of a long word, and a quiet phrase
+    with it). There a sample is speech when the 50 ms around it are within 42 dB of the loudest 400 ms of the take.
+    Both windows slide by the sample, so the mask moves with the take when the take starts later."""
+    mask = np.zeros(x.size, dtype=bool)
+    dur = x.size / float(sr)
+    timed = bool(words) and any(d is not None for _, d in _word_marks(words, dur))
+    spans = word_spans(words, dur) if timed else []
+    if spans:
+        for a, b in spans:
+            mask[int(round(a * sr)):int(round(b * sr))] = True
+        return mask, 'word marks'
+    if not x.size:
+        return mask, 'level'
+    power = np.concatenate(([0.0], np.cumsum(x.astype(np.float64) ** 2)))
+    n = min(x.size, int(sr * WINDOW_S))             # the loudest 400 ms wherever they start; a shorter take is one window
+    with np.errstate(invalid='ignore'):             # a sample that is not a finite number: no speech, and no warning
+        top = float((power[n:] - power[:-n]).max()) / n
+    if not top > 1e-17:                             # nothing but digital silence (-170 dB): no speech
+        return mask, 'level'
+    floor, half = top * 10 ** (-RMS_FLOOR_DB / 10.0), max(1, int(round(sr * SPEECH_FRAME_S / 2)))
+    if x.size > 2 * half:                           # away from the two ends of the take the 50 ms around a sample are whole
+        mask[half:x.size - half + 1] = power[2 * half:] - power[:x.size + 1 - 2 * half] > floor * 2 * half
+        ends = np.concatenate((np.arange(half), np.arange(x.size - half + 1, x.size)))
+    else:
+        ends = np.arange(x.size)
+    a, b = np.maximum(ends - half, 0), np.minimum(ends + half, x.size)
+    mask[ends] = power[b] - power[a] > floor * (b - a)
+    return mask, 'level'
+
+
+def speech_spread(x: np.ndarray, sr: int = 48000, words=None, step_s: float = SPREAD_STEP_S) -> dict:
+    """The speech-only 1.2 s spread (v5.3). The window slides a thousandth of a second at a time and counts only when
+    speech fills at least 60 % of it; its level is the RMS of the speech inside it, so a pause does not lower a
+    window, and the step is too small for the reading to follow where the steps fall. Spread = loudest counted
+    window minus quietest. `step_s` is there for the selftests, which read a take at a coarser step to show what
+    the small one is for. Returns
+    {'spread_speech_db': dB, or None when the counted windows cover less than 0.2 s of positions (the take is not
+     judged on spread), 'speech_windows': how many window positions counted (a thousandth of a second apart),
+     'speech_basis': 'word marks' | 'level' (see speech_mask),
+     'speech_quiet_t': where the quietest counted window starts, in seconds, or None}."""
+    n, h = int(round(sr * SPREAD_WINDOW_S)), max(1, int(round(sr * step_s)))
+    mask, basis = speech_mask(x, sr, words)
+    out = {'spread_speech_db': None, 'speech_windows': 0, 'speech_basis': basis, 'speech_quiet_t': None}
+    if x.size < n or not mask.any():
+        return out
+    energy = np.concatenate(([0.0], np.cumsum(np.where(mask, x.astype(np.float64) ** 2, 0.0))))
+    filled = np.concatenate(([0], np.cumsum(mask, dtype=np.int64)))
+    start = np.arange(0, x.size - n + 1, h)
+    count = filled[start + n] - filled[start]
+    ok = count >= int(math.ceil(SPREAD_FILL * n - 1e-9))
+    out['speech_windows'] = int(ok.sum())
+    if (out['speech_windows'] - 1) * h >= int(round(sr * SPREAD_MIN_SLIDE_S)):      # the counted positions cover 0.2 s or more
+        level = 10 * np.log10(np.maximum((energy[start + n] - energy[start])[ok] / count[ok], 1e-18))
+        out['spread_speech_db'] = float(level.max() - level.min())
+        out['speech_quiet_t'] = float(start[ok][int(level.argmin())]) / sr
+    return out
+
+
+def speaking_rms_db(path: str, words=None) -> dict:
     """Mean RMS (dBFS) of the speaking windows (within 42 dB of the loudest window) plus the 1.2 s spread —
-    plain RMS, not LUFS. Returns {'rms_db', 'spread_db', 'dur'}."""
+    plain RMS, not LUFS. Returns {'rms_db', 'spread_db', 'dur'} as before ('spread_db' is the fixed-grid reading
+    of grid_spread_db) and, since v5.3, the four keys of speech_spread(), measured with the take's word marks
+    `words` when one of them carries a length, else from the level."""
     x = _decode(path)
     w = window_db(x)
     if w.size == 0:
-        return {'rms_db': float('-inf'), 'spread_db': 0.0, 'dur': 0.0}
+        return dict({'rms_db': float('-inf'), 'spread_db': 0.0, 'dur': 0.0}, **speech_spread(x, words=words))
     speaking = w[w > w.max() - RMS_FLOOR_DB]
-    w12 = window_db(x, win_s=SPREAD_WINDOW_S)
-    sp = w12[w12 > w12.max() - RMS_FLOOR_DB] if w12.size else w12
-    return {'rms_db': float(speaking.mean()), 'spread_db': float(sp.max() - sp.min()) if sp.size > 1 else 0.0,
-            'dur': x.size / 48000.0}
+    return dict({'rms_db': float(speaking.mean()), 'spread_db': grid_spread_db(x), 'dur': x.size / 48000.0},
+                **speech_spread(x, words=words))
 
 
-def level_match(paths: Sequence[str], target_lufs: float = LUFS_TARGET_STEM, short_s: float = SHORT_PHRASE_S) -> list[dict]:
+def level_match(paths: Sequence[str], target_lufs: float = LUFS_TARGET_STEM, short_s: float = SHORT_PHRASE_S,
+                words: Sequence | None = None) -> list[dict]:
     """Per-phase gains to land every phrase at `target_lufs`. Long phrases: integrated LUFS. Short phrases: speaking
     RMS re-based with the LUFS−RMS offset observed on the long ones (RMS as-is when there are no long phrases).
-    Returns [{'path', 'dur', 'method', 'measured', 'gain_db', 'spread_db'}] in input order."""
+    `words` (v5.3, optional) holds the word marks of each path in the same order (None where a take has none).
+    Returns [{'path', 'dur', 'method', 'measured', 'gain_db', 'spread_db'}] in input order; since v5.3 each row
+    also carries 'spread_speech_db' (None = not judged), 'speech_windows', 'speech_basis' and 'speech_quiet_t'."""
     rows = []
-    for p in paths:
-        r = speaking_rms_db(p)
-        row = {'path': p, 'dur': round(r['dur'], 2), 'spread_db': round(r['spread_db'], 1), 'rms_db': r['rms_db']}
+    for i, p in enumerate(paths):
+        r = speaking_rms_db(p, words[i] if words is not None and i < len(words) else None)
+        row = {'path': p, 'dur': round(r['dur'], 2), 'spread_db': round(r['spread_db'], 1), 'rms_db': r['rms_db'],
+               'spread_speech_db': None if r['spread_speech_db'] is None else round(r['spread_speech_db'], 1),
+               'speech_windows': r['speech_windows'], 'speech_basis': r['speech_basis'],
+               'speech_quiet_t': None if r['speech_quiet_t'] is None else round(r['speech_quiet_t'], 1)}
         if r['dur'] >= short_s:
             row.update(method='lufs', measured=measure_lufs(p)['lufs'])
         rows.append(row)
@@ -248,10 +389,17 @@ def level_match(paths: Sequence[str], target_lufs: float = LUFS_TARGET_STEM, sho
 
 
 def phase_gains(vo_dir: str, name: str, target_lufs: float = LUFS_TARGET_STEM) -> dict[str, dict]:
-    """level_match() over vo/<name>_<phase>.mp3 in phases.json order → {phase: row}."""
+    """level_match() over vo/<name>_<phase>.mp3 in phases.json order → {phase: row}. The word marks of
+    vo/<name>_words.json, when that file is there, go to the speech-only spread of each phase; with a words file that
+    is missing, empty or not readable, and for a phase whose marks carry no length, the level decides what is speech."""
     ph = json.load(open(os.path.join(vo_dir, name + '_phases.json'), encoding='utf-8'))['phases']
     paths = [os.path.join(vo_dir, '%s_%s.mp3' % (name, p['name'])) for p in ph]
-    return {p['name']: r for p, r in zip(ph, level_match(paths, target_lufs))}
+    try:
+        marks = json.load(open(os.path.join(vo_dir, name + '_words.json'), encoding='utf-8'))
+    except (OSError, ValueError):
+        marks = None
+    marks = marks if isinstance(marks, dict) else {}
+    return {p['name']: r for p, r in zip(ph, level_match(paths, target_lufs, words=[marks.get(p['name']) for p in ph]))}
 
 
 def gain_chain(delta_db: float) -> str:
@@ -298,6 +446,7 @@ def calibrate(verbose: bool = True) -> dict[str, float]:
 
 
 def _selftest() -> int:
+    import shutil
     import tempfile
     ok = True
     tmp = tempfile.mkdtemp(prefix='vpres_')
@@ -345,6 +494,119 @@ def _selftest() -> int:
             ok &= abs(after_l - LUFS_TARGET_STEM) <= 1.0
     gains = [r['gain_db'] for r in rows]
     ok &= gains[0] < gains[1] < gains[2] and abs(gains[2] - gains[1] - 6) < 1.5 and abs(gains[1] - gains[0] - 6) < 1.0
+    # 6. the 1.2 s spread has two readings (v5.3). A steady tone with one 0.9 s pause, started at four places: the
+    #    fixed grid follows where its windows fall on the pause, the speech-only windows read the same every time.
+    #    The 5.2 keys keep their meaning and every row of level_match() carries the new ones.
+    grid, speech = [], []
+    for lead in (0.0, 0.3, 0.6, 0.9):
+        t = np.arange(int(48000 * (lead + 7.1))) / 48000.0
+        on = ((t >= lead) & (t < lead + 3.0)) | ((t >= lead + 3.9) & (t < lead + 6.9))
+        x = (0.1 * np.sin(2 * np.pi * 220 * t) * on).astype(np.float32)
+        marks = [{'t': lead, 'd': 3.0, 'w': 'acme'}, {'t': lead + 3.9, 'd': 3.0, 'w': 'data'}]
+        got = [speech_spread(x, 48000, m) for m in (marks, None)]
+        ok &= [g['speech_basis'] for g in got] == ['word marks', 'level'] and all(g['spread_speech_db'] is not None and g['spread_speech_db'] < 0.5 for g in got)
+        grid.append(grid_spread_db(x)); speech.append(got[0]['spread_speech_db'])
+    ok &= max(grid) - min(grid) > 2.0 and [round(g, 1) for g in grid] == [3.0, 3.0, 6.0, 6.0]
+    #    The fixed grid keeps its 5.2 rule, on both sides of it: a window counts when it is within 42 dB of the loudest one.
+    t = np.arange(int(48000 * 7.2)) / 48000.0
+    kept, left = (grid_spread_db((0.1 * np.sin(2 * np.pi * 220 * t) * np.where((t >= 2.4) & (t < 4.8), 10 ** (-under / 20.0), 1.0)).astype(np.float32))
+                  for under in (41.0, 43.0))
+    ok &= abs(kept - 41.0) < 0.05 and left < 0.05
+    brief = speech_spread(np.ones(int(48000 * 1.35), dtype=np.float32) * 0.1)                 # 1.35 s: the window can slide 0.15 s
+    whole = speech_spread(np.ones(int(48000 * 1.45), dtype=np.float32) * 0.1)                 # 1.45 s: 0.25 s, enough to be judged
+    ok &= brief['spread_speech_db'] is None and brief['speech_windows'] == 151 and whole['spread_speech_db'] is not None and whole['spread_speech_db'] < 0.01
+    stale = speech_spread(x, 48000, marks + [{'t': 60.0, 'd': 0.4, 'w': 'late'}])              # a mark after the end of the take: another take's marks
+    ok &= stale['speech_basis'] == 'level' and word_spans('acme', 5.0) == [] and word_spans([{'t': 0.2, 'd': 0.3}, 'data', {'t': 'soon'}], 5.0) == [(0.2, 0.5)]
+    ok &= word_spans([{'t': 10 ** 400}, {'t': 0.4, 'd': 10 ** 400}, {'t': 0.2, 'd': 0.3}], 5.0) == [(0.2, 0.5)]            # a number too large for a float: no mark
+    nolen = [{'t': m['t'], 'w': m['w']} for m in marks]                                        # marks as 5.2 wrote them: none carries a length, the level is read
+    ok &= speech_spread(x, 48000, nolen)['speech_basis'] == 'level' and speech_spread(x, 48000, nolen[:1] + marks[1:])['speech_basis'] == 'word marks'
+    ok &= all(set(r) >= {'path', 'dur', 'method', 'measured', 'gain_db', 'spread_db', 'spread_speech_db', 'speech_windows', 'speech_basis', 'speech_quiet_t'}
+              and r['speech_basis'] == 'level' for r in rows)
+    print('1.2 s spread of a steady tone with one 0.9 s pause, four starts: fixed grid %s dB, speech-only %s dB; in a 1.35 s take the window can slide %.2f s, '
+          'under %.1f s, so the take is not judged; the fixed grid of a tone with a 2.4 s stretch 41 dB under it reads %.1f dB, and %.1f dB with the stretch 43 dB '
+          'under: a window more than 42 dB under the loudest is left out, as on 5.2'
+          % (' '.join('%.1f' % g for g in grid), ' '.join('%.1f' % (s if s is not None else float('nan')) for s in speech),
+             (brief['speech_windows'] - 1) * SPREAD_STEP_S, SPREAD_MIN_SLIDE_S, kept, left))
+    # 7. the speech-only reading does not follow where its steps fall. A tone that falls 3 dB, a 0.8 s stretch 11 dB under
+    #    the start, a 0.45 s pause and the tone again, started at ten places a hundredth of a second apart. The windows
+    #    that hold the quiet stretch and nothing of the tone beside it start within 0.05 s of each other: a step of 0.1 s
+    #    finds one of them or steps over them all, as the start falls, and the reading changes with it.
+    fine, coarse = [], []
+    for i in range(10):
+        lead = 0.03 + 0.01 * i
+        t = np.arange(int(48000 * (lead + 7.0))) / 48000.0 - lead
+        amp = np.select([t < 0.0, t < 2.0, t < 2.5, t < 3.3, t < 3.75, t < 6.75], [0.0, 1.0, 10 ** (-3 / 20.0), 10 ** (-11 / 20.0), 0.0, 1.0], 0.0)
+        x = (0.1 * np.sin(2 * np.pi * 220 * t) * amp).astype(np.float32)
+        marks = [{'t': lead + a, 'd': d, 'w': 'acme'} for a, d in ((0.0, 2.0), (2.0, 0.5), (2.5, 0.8), (3.75, 3.0))]
+        fine.append(speech_spread(x, 48000, marks)['spread_speech_db'])
+        coarse.append(speech_spread(x, 48000, marks, step_s=0.1)['spread_speech_db'])
+    ok &= all(v is not None for v in fine + coarse) and max(fine) - min(fine) < 0.1 and max(coarse) - min(coarse) > 0.5
+    print('a 0.8 s stretch 11 dB under, before a pause, at ten starts 0.01 s apart: speech-only %.2f..%.2f dB (at a step of 0.1 s it would read %.2f..%.2f dB)'
+          % (min(fine), max(fine), min(coarse), max(coarse)))
+    # 8. the fill, on both sides of it: a stretch 13 dB under between two 0.3 s pauses. 0.72 s long it fills 60 % of a
+    #    window by itself and reads its whole drop; 0.70 s long no window that counts holds it without the tone beside it.
+    def hushed(quiet_s, lead=0.0):
+        q0, q1 = 2.3, 2.3 + quiet_s
+        t = np.arange(int(48000 * (lead + q1 + 2.7))) / 48000.0 - lead
+        amp = np.select([t < 0.0, t < 2.0, t < q0, t < q1, t < q1 + 0.3, t < q1 + 2.3], [0.0, 1.0, 0.0, 10 ** (-13 / 20.0), 0.0, 1.0], 0.0)
+        return (0.1 * np.sin(2 * np.pi * 220 * t) * amp).astype(np.float32), [{'t': lead + a, 'd': d, 'w': 'acme'} for a, d in ((0.0, 2.0), (q0, quiet_s), (q1 + 0.3, 2.0))]
+
+    alone, beside = (speech_spread(take, 48000, words)['spread_speech_db'] for take, words in (hushed(0.72), hushed(0.70)))
+    ok &= alone is not None and beside is not None and abs(alone - 13.0) < 0.05 and 10.9 < beside < 11.4
+    flat = np.ones(int(48000 * 1.5), dtype=np.float32) * 0.1      # a window that speech fills 60 % exactly counts: one position holds a 0.72 s word whole
+    exact, short = (speech_spread(flat, 48000, [{'t': 0.0, 'd': d, 'w': 'acme'}])['speech_windows'] for d in (0.72, 0.719))
+    ok &= exact == 1 and short == 0
+    print('a stretch 13 dB under between two 0.3 s pauses: 0.72 s long it fills %d %% of a window by itself and reads %.2f dB; 0.70 s long it is read with the tone '
+          'beside it, %.2f dB; a window that a 0.72 s word fills to %d %% exactly counts (%d position), a 0.719 s word fills none (%d)'
+          % (round(SPREAD_FILL * 100), alone if alone is not None else float('nan'), beside if beside is not None else float('nan'), round(SPREAD_FILL * 100), exact, short))
+    # 9. read from the level, the reading does not follow where the take starts. The same take with marks that carry no
+    #    length, started at twelve places within 0.1 s: a sample is speech by the 50 ms around it, not by a frame counted
+    #    from the first sample, so the mask of the later take is the same mask moved, and the reading stays.
+    x, marks = hushed(0.72, lead=0.2)
+    nolen = [{'t': m['t'], 'w': m['w']} for m in marks]
+    first, basis = speech_mask(x, 48000, nolen)
+    moved, level = [], [speech_spread(x, 48000, nolen)['spread_speech_db']]
+    for s in (0.0073, 0.0171, 0.0262, 0.0355, 0.0449, 0.0547, 0.0638, 0.0731, 0.0829, 0.0917, 0.1):
+        k = int(round(48000 * s))
+        later = np.concatenate((np.zeros(k, dtype=np.float32), x))
+        mask = speech_mask(later, 48000, [dict(m, t=m['t'] + k / 48000.0) for m in nolen])[0]
+        moved.append(bool(np.array_equal(mask[k:], first)) and not mask[:k].any())
+        level.append(speech_spread(later, 48000)['spread_speech_db'])
+    ok &= basis == 'level' and all(moved) and all(v is not None for v in level) and max(level) - min(level) < 0.05 and abs(level[0] - 13.0) < 0.6
+    print('the same take read from the level (marks with no length), twelve starts within 0.1 s: %.2f..%.2f dB; the mask moved with the take at %d of %d starts'
+          % (min(v for v in level if v is not None), max(v for v in level if v is not None), sum(moved), len(moved)))
+    # 10. what the level calls speech, on both sides of its floor. The loudest 400 ms of the take are a burst 10 dB over
+    #     the tone that follows it; a 0.8 s stretch 41 dB under that burst is speech, the same stretch 43 dB under it is not.
+    def faint(under):
+        t = np.arange(int(48000 * 6.0)) / 48000.0
+        amp = np.select([t < 0.4, t < 2.4, t < 2.7, t < 3.5, t < 3.8, t < 5.8], [10 ** 0.5, 1.0, 0.0, 10 ** ((10.0 - under) / 20.0), 0.0, 1.0], 0.0)
+        return (0.05 * np.sin(2 * np.pi * 220 * t) * amp).astype(np.float32)
+
+    stretch = slice(int(48000 * 2.7), int(48000 * 3.5))
+    heard, unheard = (speech_mask(faint(under), 48000)[0][stretch] for under in (41.0, 43.0))
+    ok &= heard.mean() > 0.9 and not unheard.any()
+    print('read from the level, a 0.8 s stretch 41 dB under the loudest 400 ms of the take is speech (%.0f %% of its samples), '
+          'the same stretch 43 dB under them is not (%.0f %%)' % (heard.mean() * 100, unheard.mean() * 100))
+    # 11. phase_gains() (--level-match) hands the word marks of vo/<name>_words.json to the speech-only reading; a phase
+    #     whose marks carry no length (p2) is read from the level; a words file that is empty is no marks, not a crash,
+    #     and the gains are the same either way
+    vo = os.path.join(tmp, 'vo')
+    os.makedirs(vo)
+    for i, p in enumerate(paths):
+        shutil.copyfile(p, os.path.join(vo, 'acme_p%d.mp3' % i))                # the name the function builds; ffmpeg reads the WAV by its content
+    with open(os.path.join(vo, 'acme_phases.json'), 'w', encoding='utf-8') as f:
+        json.dump({'phases': [{'name': 'p%d' % i} for i in range(len(paths))]}, f)
+    with open(os.path.join(vo, 'acme_words.json'), 'w', encoding='utf-8') as f:
+        json.dump({'p1': [{'t': 0.4, 'd': 4.0, 'w': 'acme'}], 'p2': [{'t': 0.4, 'w': 'acme'}, {'t': 0.9, 'w': 'data'}]}, f)
+    marked = phase_gains(vo, 'acme')
+    open(os.path.join(vo, 'acme_words.json'), 'w').close()
+    bare = phase_gains(vo, 'acme')
+    ok &= [marked[k]['speech_basis'] for k in ('p0', 'p1', 'p2')] == ['level', 'word marks', 'level'] and all(r['speech_basis'] == 'level' for r in bare.values())
+    ok &= [r['gain_db'] for r in marked.values()] == gains == [r['gain_db'] for r in bare.values()]
+    print('--level-match: the marks of vo/<name>_words.json reach the speech-only reading (no marks: %s, marks with a length: %s, marks with no length: %s); '
+          'an empty words file is read as no marks (%s)'
+          % (tuple(marked[k]['speech_basis'] for k in ('p0', 'p1', 'p2')) + (', '.join(sorted({r['speech_basis'] for r in bare.values()})),)))
+    shutil.rmtree(tmp, ignore_errors=True)
     print('SELFTEST %s' % ('PASS' if ok else 'FAIL'))
     return 0 if ok else 1
 
@@ -372,8 +634,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if a.level_match:
         rows = phase_gains(a.level_match[0], a.level_match[1], a.target)
-        for ph, r in rows.items():
-            print('%-14s dur %5.2f  %-9s %6.1f  gain %+5.1f dB  spread %4.1f dB  -> %s' % (ph, r['dur'], r['method'], r['measured'], r['gain_db'], r['spread_db'], gain_chain(r['gain_db'])))
+        for ph, r in rows.items():                  # 'spread' is the fixed-grid reading, 'speech-only' the v5.3 one
+            so = 'not judged' if r['spread_speech_db'] is None else '%4.1f dB' % r['spread_speech_db']
+            print('%-14s dur %5.2f  %-9s %6.1f  gain %+5.1f dB  spread %4.1f dB  speech-only %s  -> %s'
+                  % (ph, r['dur'], r['method'], r['measured'], r['gain_db'], r['spread_db'], so, gain_chain(r['gain_db'])))
         return 0
     if not a.preset:
         ap.error('preset name required (or --list / --level-match / --selftest)')

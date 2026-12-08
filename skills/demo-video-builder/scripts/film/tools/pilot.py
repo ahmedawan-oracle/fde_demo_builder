@@ -2,7 +2,7 @@
 """pilot.py — judge two variants as a CUT, not as a frame: the same shots from scene A and scene B, stacked on one clock.
 
     python tools/pilot.py A B --shots 3-6 [--project DIR] [--out out/pilot.mp4] [--workers 2]
-        A, B = scene files (scenes/film.html, scenes/film_b.html) or the same scene with a query (scenes/film.html?skin=cobalt)
+        A, B = scene files (scenes/film.html, scenes/film_b.html) or the same scene with a query that the scene reads (scenes/film.html?nocap)
     python tools/pilot.py --from-renders a.mp4 b.mp4 --windows "13.6-21.8,21.8-26.5" [--out out/pilot.mp4]
     python tools/pilot.py --selftest
 
@@ -24,6 +24,9 @@ if hasattr(sys.stdout, 'reconfigure'):
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FILM_DIR = os.path.dirname(HERE)
+if sys.path[:1] != [HERE]:
+    sys.path.insert(0, HERE)                         # this folder first: `import colour` must take tools/colour.py, never an installed package of that name
+import colour as COL                                 # the delivery colour policy (references/delivery-colour.md)
 
 
 def sh(cmd):
@@ -87,19 +90,22 @@ def render_variant(scene, total, fps, workers, project, out_mp4):
 
 def cut_sequence(src, windows, out_mp4, fps=30):
     """the windows of one render, in order, as a sequence with the film clock burned in (top-left) — each window is one trim."""
-    parts = []
+    parts, hd = [], COL.head('video', src=src)
     for i, (a, b, lab) in enumerate(windows):
         clock = "%%{eif\\:%.3f+t\\:d\\:3}.%%{eif\\:mod((%.3f+t)*100\\,100)\\:d\\:2}  %s" % (a, a, lab.replace("'", '').replace(':', ' ').replace(',', ' '))
-        parts.append("[0:v]trim=start=%.4f:end=%.4f,setpts=PTS-STARTPTS%s[v%d]" % (a, b, _drawtext(clock, 24, 18, 34), i))
-    graph = ';'.join(parts) + ';' + ''.join('[v%d]' % i for i in range(len(windows))) + 'concat=n=%d:v=1:a=0[out]' % len(windows)
-    sh(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-i', src, '-filter_complex', graph, '-map', '[out]', '-r', str(fps), '-c:v', 'libx264', '-crf', '18', '-pix_fmt', 'yuv420p', out_mp4])
+        parts.append("[0:v]%s,trim=start=%.4f:end=%.4f,setpts=PTS-STARTPTS%s[v%d]" % (hd, a, b, _drawtext(clock, 24, 18, 34), i))
+    graph = ';'.join(parts) + ';' + ''.join('[v%d]' % i for i in range(len(windows))) + 'concat=n=%d:v=1:a=0,%s[out]' % (len(windows), COL.finish())
+    sh(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-i', src, '-filter_complex', graph, '-map', '[out]', '-r', str(fps), '-c:v', 'libx264', '-crf', '18'] + COL.enc() + [out_mp4])
     return out_mp4
 
 
 def stack(a_mp4, b_mp4, out_mp4, labels=('A', 'B')):
     """A over B at half scale (960x540 each → 960x1080), each half labelled."""
-    graph = ("[0:v]scale=960:540%s[a];[1:v]scale=960:540%s[b];[a][b]vstack=inputs=2[out]" % (_drawtext(labels[0], 'w-tw-20', 14, 30), _drawtext(labels[1], 'w-tw-20', 14, 30)))
-    sh(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-i', a_mp4, '-i', b_mp4, '-filter_complex', graph, '-map', '[out]', '-shortest', '-c:v', 'libx264', '-crf', '18', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', out_mp4])
+    graph = ("[0:v]%s,%s%s[a];[1:v]%s,%s%s[b];[a][b]vstack=inputs=2,%s[out]"
+             % (COL.head('video', src=a_mp4), COL.scale(960, 540), _drawtext(labels[0], 'w-tw-20', 14, 30),
+                COL.head('video', src=b_mp4), COL.scale(960, 540), _drawtext(labels[1], 'w-tw-20', 14, 30), COL.finish()))
+    sh(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-i', a_mp4, '-i', b_mp4, '-filter_complex', graph, '-map', '[out]', '-shortest', '-c:v', 'libx264', '-crf', '18'] + COL.enc() +
+       ['-movflags', '+faststart', out_mp4])
     return out_mp4
 
 
@@ -144,18 +150,23 @@ def pilot(a_mp4, b_mp4, windows, out_mp4, fps=30, labels=('A', 'B')):
 # ---------------------------------------------------------------- selftest
 def selftest():
     import shutil
-    d = tempfile.mkdtemp(prefix='pilot_selftest_')
     ok = True
 
     def t(cond, msg):
         nonlocal ok
         print('  %s  %s' % ('PASS' if cond else 'FAIL', msg)); ok = ok and bool(cond)
-    a, b = os.path.join(d, 'a.mp4'), os.path.join(d, 'b.mp4')
-    for p, col in ((a, '0x204A56'), (b, '0x8A2E2E')):
-        sh(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-f', 'lavfi', '-i', "color=c=%s:s=640x360:r=30,drawbox=x='40+t*60':y=100:w=60:h=160:c=white:t=fill" % col, '-t', '8', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', p])
     shots = [{'clip': 'open', 't0': 0.0, 't1': 2.0}, {'clip': 'nb', 't0': 2.0, 't1': 4.0}, {'clip': 'q', 't0': 4.0, 't1': 5.5}, {'clip': 'ans', 't0': 5.5, 't1': 8.0}]
     W = parse_shots('2-3', shots)
     t(W == [(2.0, 4.0, 'nb'), (4.0, 5.5, 'q')] and parse_shots('1,4', shots)[1][2] == 'ans' and parse_windows('1.5-3,4-4.5') == [(1.5, 3.0, '1.5-3'), (4.0, 4.5, '4-4.5')], 'shot ranges and explicit windows parse')
+    absent = [prog for prog in ('ffmpeg', 'ffprobe') if not shutil.which(prog)]
+    if absent:                                           # the cut, the stack and the sheet are made by ffmpeg: without it only the parsing is checked
+        print('  note  %s not on the PATH: the cut, the stack and the sheet were not exercised' % ' and '.join(absent))
+        print('pilot selftest %s (the part that needs ffmpeg was skipped)' % ('PASS' if ok else 'FAIL'))
+        return 0 if ok else 1
+    d = tempfile.mkdtemp(prefix='pilot_selftest_')
+    a, b = os.path.join(d, 'a.mp4'), os.path.join(d, 'b.mp4')
+    for p, col in ((a, '0x204A56'), (b, '0x8A2E2E')):
+        sh(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-f', 'lavfi', '-i', "color=c=%s:s=640x360:r=30,drawbox=x='40+t*60':y=100:w=60:h=160:c=white:t=fill" % col, '-t', '8', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', p])
     out = os.path.join(d, 'out', 'pilot.mp4')
     rec = pilot(a, b, W, out)
     t(rec['frames'] == 105 and abs(rec['length_s'] - 3.5) < 1e-6, 'pilot: two windows (2 + 1.5 s) cut and stacked → %d frames' % rec['frames'])

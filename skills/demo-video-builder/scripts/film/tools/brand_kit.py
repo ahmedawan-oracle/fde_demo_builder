@@ -4,7 +4,7 @@ style sheet, so the look is approved BEFORE a single film frame is rendered (v5,
 
     python tools/brand_kit.py extract --logo logo.png [--site site.png] [--bg dark|light|auto]
                                       [--mood editorial|technical|friendly|corporate] [--name acme]
-                                      [--title "Monday, answered."] [--subtitle "..."] [--caption "..."]
+                                      [--title "The Monday question"] [--subtitle "..."] [--caption "..."]
                                       [--out skin_tokens.json] [--sheet out/style_sheet.png] [--json]
     python tools/brand_kit.py --from-skin skins/harbor.json [--sheet skins/sheets/harbor.png] [--json]
     python tools/brand_kit.py compose --name harbor --paper "#082A34" --accent "#E56B5E" [--ink ..] [--muted ..] [--gold ..]
@@ -44,12 +44,16 @@ The method, from first principles
    corporate = Cambria / Arial; Consolas is the mono face in every pairing. Sizes follow design.example.md:
    title 64 stage px (<= 3 words), body 22, label 13 tracked +0.12 em, all on the 1280x720 stage (x1.5 = 1080p).
 7. Motion. The skin names a motion profile (calm / medium / high) whose numbers come from motion-doctrine.md and
-   cinematic-grammar.md: a single entry <= 0.8 s, exit ~ 75 % of the entry, a stagger finishes inside 0.5 s with
-   0.04-0.08 s per item, a push lasts 0.9-2.0 s and lands x1.3-x2.0, the hold after it is >= 1 s (2-2.5 s normal).
+   cinematic-grammar.md: a single entry <= 0.8 s, an exit shorter than its entrance (75 to 80 % of it in the three
+   profiles), a stagger finishes inside 0.5 s with 0.04-0.08 s per item, a push lasts 0.9-2.0 s and lands x1.3-x2.0, the
+   hold after it is >= 1 s (2-2.5 s normal).
 8. The sheet. Six 640x360 frames (half the stage) drawn with Pillow in the skin's own fonts and colours: title
    card, caption lane over a synthetic product plate, KPI tiles, lower third, chart, close card with the mandatory
    credit. The dashed line at 83 % of the height is the caption keep-out. Figures on the sheet are labelled
-   "sample" — a film never invents a figure; a sheet only shows how one would look.
+   "sample" — a film never invents a figure; a sheet only shows how one would look. The words in the frames are lines
+   of the Acme sample film: its card copy in the title frame (CONTENT_DEFAULTS, or the skin's own title, subtitle and
+   caption), and in the other frames one of its captions, its sub line under the lower third's label and its closing
+   card (SHEET_COPY).
 
 Output: skin_tokens.json in the shape of templates/skin_tokens.example.json (same token ids, same types) plus
 `brand` (clusters, roles, contrast ratios), `type`, `motion`, `captions`, `seams`, `when_to_use`. Deterministic:
@@ -101,9 +105,23 @@ MOTION_PROFILES = {
                'rack_focus_min_gap_s': 8.0, 'eases': {'enter': 'expo.out', 'exit': 'power3.in', 'push': 'sine.out', 'pan': 'sine.inOut'}},
 }
 CAPTION_STYLES = ('anchor', 'broadcast', 'documentary', 'keynote', 'ink', 'conference', 'typewriter', 'clipwipe')
-SEAM_TECHNIQUES = ('cut-the-curve', 'zoom-through', 'inverse zoom-through', 'combined', 'rack-focus', 'waterfall')
+SEAM_TECHNIQUES = ('cut-the-curve', 'zoom-through', 'inverse zoom-through', 'combined', 'rack-focus', 'waterfall',
+                   'dissolve', 'cut')              # v5.3: the two joins of a film with a locked product camera (lib/seams.js)
 TOKEN_IDS = ('paper', 'paper2', 'ink', 'ink-soft', 'muted', 'accent', 'gold', 'black', 'title-font', 'body-font',
              'title-size', 'title', 'subtitle', 'caption', 'logo', 'density')
+# The words a skin shows when none are given (--title, --subtitle, --caption): the card copy of the Acme sample film, as
+# templates/skin_tokens.example.json carries it. The tokens of a new skin and the title frame of the style sheet both read this.
+CONTENT_DEFAULTS = {'title': 'The Monday question', 'subtitle': 'Asked where the data already is', 'caption': 'Fictional company · synthetic data'}
+# The words the other frames of the style sheet draw, all of them lines of the same sample film (shots.example.js and
+# vo_script.example.py; the selftest compares them where those files are). `caption` is the first caption of the sample's
+# answer line (the "caption" text of that phase in vo_script.example.py), as its words: the frame sets the third one in the
+# accent to show the lane's active word. The sample itself burns no caption in over that screen, because the answer card
+# shows the sentence; the frame shows how the lane looks. `lower_third` is the line under the lower third's label: the sample
+# has no lower third, so its sub line stands there. `close` is the closing card: its kicker, its title, the product name. The
+# three number tiles and the chart are a look demo and keep their sample values.
+SHEET_COPY = {'caption': ('3', 'regions', 'missed', 'their', 'on-time', 'delivery'),
+              'lower_third': CONTENT_DEFAULTS['subtitle'],
+              'close': ('From data the team already trusts', 'The answer comes before the first meeting.', 'Acme Console')}
 CONTRAST_MIN = {'ink': 7.0, 'ink-soft': 4.5, 'muted': 4.5, 'accent': 3.0, 'gold': 3.0}
 FORBIDDEN = ('narration', 'fps', 'width', 'height', 'total', 'codec', 'credit')
 STAGE = (1280, 720)
@@ -389,9 +407,9 @@ def build_skin(name, tokens, ratios, typ, motion, caption_style, brand, bg, when
         'title-font': {'type': 'font', 'default': typ['title_css'], 'role': 'style', 'description': 'title + closing card face (local system family)'},
         'body-font':  {'type': 'font', 'default': typ['body_css'], 'role': 'style', 'description': 'subtitles, captions, lower-thirds'},
         'title-size': {'type': 'number', 'default': 64, 'min': 44, 'max': 84, 'step': 2, 'unit': 'px', 'role': 'layout', 'description': 'title h1 size on the 1280x720 stage'},
-        'title':      {'type': 'string', 'default': content.get('title', 'Monday, answered.'), 'role': 'content', 'portrays': ['subject_tagline'], 'binds': '#tTitle'},
-        'subtitle':   {'type': 'string', 'default': content.get('subtitle', 'From an analyst’s notebook to a question anyone can ask'), 'role': 'content', 'portrays': ['subject_tagline'], 'binds': '#tSub'},
-        'caption':    {'type': 'string', 'default': content.get('caption', 'Fictional company · synthetic data'), 'role': 'content', 'portrays': ['authority_badge'], 'binds': '#tCap',
+        'title':      {'type': 'string', 'default': content.get('title', CONTENT_DEFAULTS['title']), 'role': 'content', 'portrays': ['subject_tagline'], 'binds': '#tTitle'},
+        'subtitle':   {'type': 'string', 'default': content.get('subtitle', CONTENT_DEFAULTS['subtitle']), 'role': 'content', 'portrays': ['subject_tagline'], 'binds': '#tSub'},
+        'caption':    {'type': 'string', 'default': content.get('caption', CONTENT_DEFAULTS['caption']), 'role': 'content', 'portrays': ['authority_badge'], 'binds': '#tCap',
                        'description': 'the honesty line; keep it unless the film shows a real customer’s own data with their approval'},
         'logo':       {'type': 'image', 'default': content.get('logo'), 'role': 'content', 'portrays': ['subject_logo'], 'binds': '#logo', 'description': 'local file inside the project (assets/…); null hides the slot'},
         'density':    {'type': 'enum', 'default': 'booth', 'options': ['booth', 'desk'], 'role': 'layout', 'description': 'booth = larger type, fewer words on screen'},
@@ -493,7 +511,7 @@ def _rounded(d, box, r, fill):
 def frame_title(T, F, w, h, content):
     im = _gradient(w, h, T['paper'], T['paper2']).convert('RGBA')
     d = ImageDraw.Draw(im)
-    title = content.get('title') or 'Monday, answered.'
+    title = content.get('title') or CONTENT_DEFAULTS['title']
     f1 = _font(F['display_file'], int(F['sizes_stage_px']['title'] * w / STAGE[0]), F.get('fonts_dir'))
     f2 = _font(F['body_file'], int(F['sizes_stage_px']['subtitle'] * w / STAGE[0]), F.get('fonts_dir'))
     f3 = _font(F['body_file'], int(F['sizes_stage_px']['label'] * w / STAGE[0]), F.get('fonts_dir'))
@@ -503,8 +521,8 @@ def frame_title(T, F, w, h, content):
     y += f1.size + int(h * 0.04)
     d.rectangle([x, y, x + int(w * 0.09), y + 2], fill=_rgb(T['accent']))
     y += int(h * 0.05)
-    d.text((x, y), content.get('subtitle') or 'From an analyst’s notebook to a question anyone can ask', font=f2, fill=_rgb(T['ink-soft']))
-    _tracked(d, (x, int(h * 0.76)), (content.get('caption') or 'Fictional company · synthetic data').upper(), f3, _rgb(T['muted']), 0.12)
+    d.text((x, y), content.get('subtitle') or CONTENT_DEFAULTS['subtitle'], font=f2, fill=_rgb(T['ink-soft']))
+    _tracked(d, (x, int(h * 0.76)), (content.get('caption') or CONTENT_DEFAULTS['caption']).upper(), f3, _rgb(T['muted']), 0.12)
     _keepout(d, w, h, T['ink'])
     return im.convert('RGB')
 
@@ -514,7 +532,7 @@ def frame_caption(T, F, w, h, style, ink_mode):
     ov = Image.new('RGBA', (w, h), (0, 0, 0, 0))
     d = ImageDraw.Draw(ov)
     f = _font(F['body_bold_file'] if style in ('broadcast', 'anchor', 'conference') else F['body_file'], int(24 * w / STAGE[0]), F.get('fonts_dir'))
-    words = ['Which', 'regions', 'missed', 'their', 'target']
+    words = list(SHEET_COPY['caption'])
     active = 2
     active_fill = _rgb(T['accent'])
     widths = [d.textlength(wd, font=f) for wd in words]
@@ -589,7 +607,7 @@ def frame_lower_third(T, F, w, h):
     d.rectangle([x, y, x + bw, y + bh], fill=_rgb(T['paper'], 225))
     d.rectangle([x, y, x + 3, y + bh], fill=_rgb(T['accent']))
     _tracked(d, (x + 18, y + 10), 'THE ANALYST', fl, _rgb(T['muted']), 0.12)
-    d.text((x + 18, y + 10 + fl.size + 6), 'Build it where the data is.', font=ft, fill=_rgb(T['ink']))
+    d.text((x + 18, y + 10 + fl.size + 6), SHEET_COPY['lower_third'], font=ft, fill=_rgb(T['ink']))
     _keepout(d, w, h, '#101010')
     return Image.alpha_composite(im, ov).convert('RGB')
 
@@ -621,7 +639,7 @@ def frame_close(T, F, w, h):
     d = ImageDraw.Draw(im)
     f1 = _font(F['display_file'], int(44 * w / STAGE[0]), F.get('fonts_dir'))
     fc = _font(F['body_file'], int(13 * w / STAGE[0]), F.get('fonts_dir'))
-    lines = [('One notebook.', T['gold']), ('One question.', T['ink']), ('One answer the whole team can trust.', T['ink'])]
+    lines = list(zip(SHEET_COPY['close'], (T['gold'], T['ink'], T['ink'])))        # the sample's closing card: kicker, title, product name
     x, y = int(w * 0.07), int(h * 0.22)
     for txt, col in lines:
         d.text((x, y), txt, font=f1, fill=_rgb(col))
@@ -701,7 +719,7 @@ def check_skin(skin):
         if not (0.1 <= m.get('enter_s', 0) <= 0.8):
             E.append('motion enter_s %.2f outside 0.1-0.8 s (a longer entry is a stagger of several elements)' % m.get('enter_s', 0))
         if m.get('exit_s', 0) > m.get('enter_s', 0):
-            E.append('motion exit_s %.2f > enter_s %.2f (exits run ~75 %% of entries)' % (m.get('exit_s', 0), m.get('enter_s', 0)))
+            E.append('motion exit_s %.2f > enter_s %.2f (an exit is shorter than its entrance)' % (m.get('exit_s', 0), m.get('enter_s', 0)))
         if m.get('stagger_total_s', 0) > 0.5:
             E.append('motion stagger_total_s %.2f > 0.5 s' % m['stagger_total_s'])
         if not (0.04 <= m.get('per_item_s', 0.05) <= 0.08):
@@ -709,7 +727,7 @@ def check_skin(skin):
         if not (0.9 <= m.get('push_s', 1.0) <= 2.0):
             E.append('motion push_s %.2f outside 0.9-2.0 s' % m.get('push_s', 0))
         ps = m.get('push_scale') or [1.3, 1.6]
-        if not (1.0 < ps[0] <= ps[1] <= 2.0):
+        if not (1.0 <= ps[0] <= ps[1] <= 2.0):               # [1.0, 1.0] is a skin for a locked product camera: no push at all
             E.append('motion push_scale %s outside x1.0-x2.0 (zoom budget)' % ps)
         if m.get('hold_s', 2.0) < 1.0:
             E.append('motion hold_s %.2f < 1.0 s dwell' % m['hold_s'])
@@ -778,9 +796,67 @@ def _synthetic_logo(path, seed=0):
     return path
 
 
-def selftest():
-    import hashlib, tempfile
+def _sheet_spill(skin, copy=None, fonts_dir=None, w=640):
+    """The lines of the sheet's fixed copy that are wider than the room their frame gives them, measured in the skin's own
+    fonts: a list of texts, empty when every line fits. Nothing is drawn. The numbers are those of the frame functions:
+    frame_close starts a line at 7 % of the width, and the line keeps that margin on the right; frame_lower_third pads its
+    plate (46 % of the width) by 18 px; the pill of frame_caption is centred and keeps the 7 % margin on both sides."""
+    copy = copy or SHEET_COPY
+    F, d, out = skin['type'], ImageDraw.Draw(Image.new('RGB', (8, 8))), []
+    px = lambda stage: int(stage * w / STAGE[0])
+    margin = int(w * 0.07)
+    f1 = _font(F['display_file'], px(44), fonts_dir)
+    out += [txt for txt in copy['close'] if margin + d.textlength(txt, font=f1) > w - margin]
+    ft = _font(F['body_file'], px(22), fonts_dir)
+    if d.textlength(copy['lower_third'], font=ft) > int(w * 0.46) - 2 * 18:
+        out.append(copy['lower_third'])
+    style = (skin.get('captions') or {}).get('style', 'documentary')
+    fc = _font(F['body_bold_file'] if style in ('broadcast', 'anchor', 'conference') else F['body_file'], px(24), fonts_dir)
+    gap, pad = fc.size * 0.33, fc.size * 0.6
+    if style == 'typewriter':
+        fc = _font(F['mono_file'], px(22), fonts_dir)
+    if sum(d.textlength(wd, font=fc) for wd in copy['caption']) + gap * (len(copy['caption']) - 1) + 2 * pad > w - 2 * margin:
+        out.append(' '.join(copy['caption']))
+    return out
+
+
+def _scratch(rows):
+    """Run rows(folder) in a new scratch folder and return (passed, folder). The folder is removed when every row
+    passed. It is kept when a row failed, and when the run stops on an error, which also prints its path."""
+    import shutil, tempfile, time
     d = tempfile.mkdtemp(prefix='brand_kit_')
+    try:
+        passed = bool(rows(d))
+    except BaseException:
+        print('selftest stopped on an error  (the scratch folder is kept: %s)' % d)
+        raise
+    if passed:
+        for _ in range(3):                                                # a file another program still reads is tried again
+            shutil.rmtree(d, ignore_errors=True)
+            if not os.path.exists(d):
+                break
+            time.sleep(0.3)
+    return passed, d
+
+
+def selftest():
+    """Synthetic logo to skin to sheet, twice, in a scratch folder (_scratch): removed after a clean run, kept with its
+    path printed when a row failed."""
+    import shutil
+    ok, d = _scratch(_selftest_rows)
+    if ok:
+        passed, kept = _scratch(lambda folder: False)                     # the other side: a run with a failed row
+        stays = passed is False and os.path.isdir(kept)
+        shutil.rmtree(kept, ignore_errors=True)
+        ok = stays and not os.path.exists(d)
+        print('  %s  the scratch folder is removed when every row passed, and kept when a row failed' % ('PASS' if ok else 'FAIL'))
+    print('selftest %s%s' % ('PASS' if ok else 'FAIL', '  (the scratch folder is kept: %s)' % d if os.path.exists(d) else ''))
+    return 0 if ok else 1
+
+
+def _selftest_rows(d):
+    """The rows of the selftest, on files in the folder `d`. True when every row passed."""
+    import hashlib
     ok = True
 
     def t(cond, msg):
@@ -812,15 +888,54 @@ def selftest():
     bad = json.loads(json.dumps(skin)); bad['tokens']['ink']['default'] = '#FFFFFF'; bad['motion']['enter_s'] = 1.4; bad['captions']['style'] = 'neon'
     E = check_skin(bad)
     t(any('pure' in e for e in E) and any('enter_s' in e for e in E) and any('caption style' in e for e in E), 'check: catches pure white, a 1.4 s entry and an unknown caption style (%d findings)' % len(E))
-    sheet = Image.open(os.path.join(d, 'sheet_1.png'))
-    t(sheet.size[0] == 2000 and sheet.size[1] > 700, 'sheet is %dx%d with six frames' % sheet.size)
+    locked = json.loads(json.dumps(skin)); locked['motion']['push_scale'] = [1.0, 1.0]; locked.setdefault('seams', {})['allowed'] = ['dissolve', 'cut']
+    wrong = json.loads(json.dumps(locked)); wrong['motion']['push_scale'] = [0.9, 1.0]; wrong['seams']['allowed'] = ['dissolve', 'star-wipe']
+    E = check_skin(wrong)
+    t(not check_skin(locked) and any('push_scale' in e for e in E) and any("seam techniques unknown: ['star-wipe']" in e for e in E),
+      'check: a skin for a locked camera passes (push_scale [1.0, 1.0], the joins dissolve and cut); a scale under 1.0 and an unknown join do not (%s)' % (check_skin(locked) or 'clean'))
+    with Image.open(os.path.join(d, 'sheet_1.png')) as sheet:              # closed again, so that the folder can be removed
+        size = sheet.size
+    t(size[0] == 2000 and size[1] > 700, 'sheet is %dx%d with six frames' % size)
+    # the words a skin shows: its own when they are given, else the card copy of the sample, which the token template carries
+    own = flat_tokens(extract(logo, bg='dark', mood='editorial', name='acme-own', content={'title': 'Acme Air, on time'}))
+    t({k: T[k] for k in CONTENT_DEFAULTS} == CONTENT_DEFAULTS and own['title'] == 'Acme Air, on time' and own['subtitle'] == CONTENT_DEFAULTS['subtitle'],
+      'content: a skin made with no title, subtitle or caption carries the defaults; a title that is given replaces its default only')
+    tplp = os.path.join(TEMPLATES, 'skin_tokens.example.json')
+    if os.path.exists(tplp):
+        tpl_tokens = flat_tokens(json.load(open(tplp, encoding='utf-8')))
+        t({k: tpl_tokens.get(k) for k in CONTENT_DEFAULTS} == CONTENT_DEFAULTS,
+          'content: the defaults are the card copy templates/skin_tokens.example.json carries (%s)' % ' / '.join('"%s"' % tpl_tokens.get(k) for k in CONTENT_DEFAULTS))
+    else:
+        print('  note  templates/skin_tokens.example.json is not here (a scaffolded project): the defaults were not compared with it')
+    # the other frames of the sheet draw lines of the same sample: its closing card and its sub line (shots.example.js), one of
+    # its captions (vo_script.example.py). The lines are read from those files, so a sample that is reworded shows here
+    shp, vop = os.path.join(FILM, 'shots.example.js'), os.path.join(FILM, 'vo_script.example.py')
+    if os.path.exists(shp) and os.path.exists(vop):
+        import runpy
+        shots = open(shp, encoding='utf-8').read()
+
+        def film_copy(key):                                                # FILM.<key>: '<text>', as the sample's shot list writes it
+            parts = shots.split(key + ": '", 1)
+            return parts[1].split("'", 1)[0] if len(parts) == 2 else None
+        card = tuple(film_copy(k) for k in ('closeKicker', 'closeTitle', 'closeSub'))
+        t(card == SHEET_COPY['close'] and film_copy('subtitle') == SHEET_COPY['lower_third'],
+          "sheet: the close frame draws the sample's closing card and the lower third its sub line (shots.example.js: %s)" % ' / '.join('"%s"' % c for c in card))
+        shown = [ph.get('caption') or ph.get('text') or '' for sc in runpy.run_path(vop).get('SCENES', {}).values() for ph in sc.get('phases', [])]
+        t(any(' '.join(SHEET_COPY['caption']) in line for line in shown),
+          'sheet: the caption frame draws a caption of the sample (vo_script.example.py: "%s")' % ' '.join(SHEET_COPY['caption']))
+    else:
+        print('  note  shots.example.js and vo_script.example.py are not here (a scaffolded project): the words of the sheet were not compared with them')
+    long_line = _sheet_spill(skin, dict(SHEET_COPY, close=('The answer comes before the first meeting. ' * 2,)))
+    t(not _sheet_spill(skin) and len(long_line) == 1, 'sheet: its fixed lines fit their frames in the fonts of the extracted skin; a closing line twice as long is reported')
     skins = sorted(f for f in os.listdir(SKINS_DIR) if f.endswith('.json')) if os.path.isdir(SKINS_DIR) else []
     if skins:
         bad_skins = {f: check_skin(json.load(open(os.path.join(SKINS_DIR, f), encoding='utf-8'))) for f in skins}
         bad_skins = {k: v for k, v in bad_skins.items() if v}
         t(not bad_skins, 'skins/: %d shipped skins pass check (%s)' % (len(skins), bad_skins or 'clean'))
-    print('selftest %s  (%s)' % ('PASS' if ok else 'FAIL', d))
-    return 0 if ok else 1
+        spill = {f: _sheet_spill(json.load(open(os.path.join(SKINS_DIR, f), encoding='utf-8'))) for f in skins}
+        spill = {k: v for k, v in spill.items() if v}
+        t(not spill, 'skins/: the fixed lines of the sheet fit their frames in the fonts of the %d shipped skins (%s)' % (len(skins), spill or 'none too wide'))
+    return ok
 
 
 # ------------------------------------------------------------------------------------------------ CLI

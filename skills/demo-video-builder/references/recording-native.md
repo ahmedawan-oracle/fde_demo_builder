@@ -1,8 +1,10 @@
-# Recording-native — the frame follows the hand, dead air is found, not timed
+# Recording-native — the eye follows the hand, dead air is found, not timed
 
 The footage lane erases the real pointer (median stills) and plays the recording as it was. v5 puts a clean
-pointer back, names the keys the presenter pressed, moves the frame to where the work happens, and finds the
-idle, spinner, typing and scroll spans so their edits are proposals, not guesswork. Everything downstream
+pointer back, names the keys the presenter pressed, leads the eye to where the work happens, and finds the
+idle, spinner, typing and scroll spans so their edits are proposals, not guesswork. On a locked film (v5.3, what
+a new film gets) the eye is led by a highlight and the page's own scroll while the screen stays whole and still;
+on an establish-push film the frame itself moves there (`product-camera.md`). Everything downstream
 reads one file: `events.jsonl`. Code: `tools/record_events.py`, `tools/cursor_track.py`,
 `tools/camera_from_events.py`, `tools/idle_detect.py`, `lib/cursor.js`, `lib/hud.js`.
 
@@ -12,7 +14,8 @@ One JSON object per line; the first is `{"type":"meta", "source":[W,H], …}`; t
 `type` = `move` | `down` | `up` (`button`) | `key` (`key`, `mods`, `char`, `vk`). `t` is RECORDING seconds
 (t = 0 is frame 0), `x`/`y` recording pixels. Tracker lines add `conf` (0–1) and `kind` (arrow / ibeam /
 hand). **The file is as confidential as the tape** (typed text is in it): keep it beside the recording, never
-in the repo; the scaffold's `.gitignore` lists `events.jsonl` and `*.events.jsonl`.
+in the repo; the scaffold's `.gitignore` lists `events.jsonl`, `*.events.jsonl` and `scenes/events_data.js`, the
+copy `export_timeline.js` writes for the scene.
 
 ## Capture (Windows) — `tools/record_events.py`
 
@@ -51,14 +54,47 @@ presenter is on Windows. Tracker events never produce `key` lines. Exit 0 when �
 
 `python tools/camera_from_events.py events.jsonl --out out/camera_auto.json --rec-start 12 --film-t0 8.4 --clip-end 52`
 
+The tool reads `product_camera` from `film.json` (`--film`, else the file beside the events, in the folder above
+or in the working folder; `--policy locked|establish-push|none` overrides) and proposes what that policy allows.
 Clicks and keys (placed at the last click within 5 s) chain into attention islands when ≤ 1.2 s and ≤ 220 px
-apart. Each island gets a box (points + 120 px, never under 480x270) and the largest ladder zoom 1.0 / 1.35 /
+apart, on every film; on a locked film the scroll keys are scroll moments and not attention points.
+
+**On a locked film** it proposes no push and no pull-back (`joins-and-page-fades.md`):
+
+- one highlight per island, from 0.15 s before its first event to 0.6 s after its last, at least 2.0 s, ending
+  0.35 s before the next one starts. A typed field is a `box` around the field, a lone click a `mark` on the line
+  under the pointer, clicks that lie apart a `box` around them. Every rect is an estimate in source px: take the
+  real one from `python gates/highlight_gate.py --find <clip> "<words>"`.
+- one scroll stop per burst of scrolling (PageDown, PageUp, Home, End, and `scroll` or `wheel` events when a
+  recorder writes them), parked 0.4 s after the last event. `tools/record_events.py` does not see the mouse wheel.
+- `--words vo/<name>_words.json --phases vo/<name>_phases.json` names the narration word each highlight starts
+  and ends on. The two flags go together.
+
+The file then carries `"policy": "locked"`, `highlights`, `scroll_stops`, `hl_js` (lines for the `HL` list of
+`shots.js`) and `stops_js` (stops for `FOOT.withScroll`); `cues` is empty, and the storyboard fragment has one
+`- camera: locked: ...` line per proposal.
+
+**On a film with no key** it proposes the camera cues of 5.2.6, described in the rest of this section.
+
+**On an establish-push film** it proposes at most two cues a shot, from the same islands and poses: the establish
+(the push onto the first island that takes a zoom) and one move onto the next island the camera can reach without
+zooming out (that island's own pose when its zoom is the same or larger, else a pan at the zoom the camera holds
+when the island's box fits that viewport). An island that already lies inside the held viewport spends no move. It
+proposes no pull-back: a pose holds until the next move, and the last one to the end of the shot when `--clip-end`
+says where that is. The zoom-pump rules refuse more (`product-camera.md`), so `camera_auto.json` carries
+`"policy": "establish-push"` and a `note` that says so and counts the later islands of work that get no move; the
+note is printed in the summary and written at the top of `camera_auto.md`. The tool reads one take: the rules about
+a shot under 3 s and about the first shot of a run are left to the camera lint. When the one move follows the
+establish by less than 2 s the proposal carries a `short hold` warning and the tool exits 1.
+
+Each island gets a box (points + 120 px, never under 480x270) and the largest ladder zoom 1.0 / 1.35 /
 1.6 / 2.0 whose viewport contains it under the upsample budget (≤ 1.6 = `motion_diag`'s WARN line; 2.0 only
 with `--max-upsample 2.0`); a lone click is a glance and stays at 1.35. Timing follows the camera rules: push
 starts 0.8 s before the first point and lasts 1.0 s, hold until 0.6 s after the last point and ≥ 2 s, ≥ 1 s
 dwell between moves, pull back when there is room, pull back after 6 s of nothing, nothing in the last 1.5 s.
-With `vo/<name>_words.json` present each push snaps to the nearest word onset within ±0.4 s — a push lands on a
-spoken word, never 0.2 s after a click. Outputs: `camera_auto.json` (cues in stage px, a `moves_js` block to
+The cues are timed from the events alone: a push lands just after its click. The tool does not move a cue onto a
+spoken word (`--words` and `--phases` are read for a locked proposal only), so the author keys each accepted move
+to its word in the storyboard. Outputs: `camera_auto.json` (cues in stage px, a `moves_js` block to
 paste into `shots.js` with `abs: true`, lint, budget) and `camera_auto.md` — one `- camera:` line per cue in the
 storyboard grammar. The storyboard is where the author accepts, edits or deletes each one; the tool never
 writes `shots.js`.
@@ -78,7 +114,8 @@ HUD.mount($('#stage'), window.EVENTS, { bottom: 170, spans: SPANS });
 cropped clip shows. The cursor is our own 12x19 arrow at 1.75× with a soft shadow, riding a Catmull-Rom path
 through the samples (`smooth: 1–2` for 15 fps tracker data), fading after 1.2 s of stillness, waking in
 0.12 s; every click draws a stroke-only ring 28 → 64 stage px in 0.32 s (power2.out) and squeezes the arrow
-10 % for 0.16 s. It lives INSIDE `#camera` as a sibling of the footage lane, so pushes carry it and the grade
+10 % for 0.16 s. It lives INSIDE `#camera` as a sibling of the footage lane, so a push on an establish-push
+film carries it, on a locked film it sits on the still screen, and the grade
 gate still proves the pixels untouched. The HUD pill sits at bottom 170 stage px, above a two-line caption
 lane: keycaps for shortcuts and special keys (0.9 s), a growing `typed` run for text (merge gap 0.6 s,
 Backspace edits, 24-char tail, 0.8 s after the last key), one pill at a time; 0.26 s in on back.out(1.6) —
@@ -115,7 +152,24 @@ in lights every cell and is rejected as progress. The shots consume `proposals.l
 eases, `play: {at, rate: lane}`), `proposals.map` (`[[dt, u]]`, drops as vertical steps, `play: {at, map}`),
 `caret_follow[].caret` (every 0.5 s; take every second sample so the ≥ 1 s dwell rule holds), `captions[]`
 (`{t0, t1, hook: 'working'}`; the caption lane owns the wording) and `summary.saved_s`. The footage is never
-touched. Exit 0 nothing to fix / 1 dead air found / 2 usage; `--exit-zero` for scaffold and doctor use. A clip with
+touched. Exit 0 nothing to fix / 1 dead air found / 2 usage. A clip with
 heavy proposals is either wired as `IDLE.<clip>` in `shots.js` or carries `"accepted": false` next to the
 proposal, so a reviewer can see the decision. Read the sheet: spans by kind on top, energy on a log scale with the 0.6 and 25 lines,
 the proposed edit below.
+
+What v5.3 adds to these decisions:
+
+- **A shortened wait is declared.** A span that the film plays faster than it ran (the 4× on a spinner, the 6× on
+  an idle stretch) puts `time_lapse: true` on its shot. With a camera policy the camera lint warns when a seq
+  plays at a constant rate above ×2.0 without it; a `lane` or a `map` is not a single rate to that rule, so those
+  are declared by hand. Whether the film labels the wait on screen is the brief's decision
+  (`film.json` `labels.time_lapse`, `claims-and-wording.md`).
+- **A shot does not start or end on a wait.** `shot edges` fails a footage shot whose first or last settled frame
+  shows a loading line, a spinner or a blank frame; on a shot marked `time_lapse: true` the first frame is not
+  judged and the last one is. Use the spans to place the shot's ends after the page has settled
+  (`shot-hygiene.md`).
+- **Caret follow is an establish-push device.** It keeps the caret inside a pushed-in frame. A locked film shows
+  the whole screen, so there is nothing to follow; the typed line is still uncovered word by word.
+- **The remedy for dead air on a locked film is real action**: drop or shorten the span, run the scroll, step the
+  highlight, cut to real footage, or shorten the beat and its words. A camera move over the span is not one
+  (`product-camera.md`).

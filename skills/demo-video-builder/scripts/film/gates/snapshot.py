@@ -39,6 +39,15 @@ ffmpeg (no browser); from scenes/film.html they go through the canary probe like
 pack shows the pair per beat with "Approve start / Approve end" and writes out/review/approvals.json;
 tools/storyboard.py check --build then refuses while an END frame is unapproved. Segments shorter than 0.3 s are
 skipped (there is no still to approve); changed_pct < 0.5 % between the two frames flags a shot that never moved.
+v5.3: a segment that leaves through a ledger dissolve (out/timeline.json seams, type dissolve) gets its END still
+0.3 s before the window opens, where the frame is still that segment alone. It is not read 0.1 s before the window,
+because the frames next to a dissolve are softer in the encoded film: on one build the text engine of `pair words`
+read two tight letters of a headline as one on that frame, and read every frame from 0.26 s before the window as
+written. A segment too short to hold that still at least one frame after its START still keeps the 0.1 s. pairs.json
+lists such a segment up to where the window opens, as before. With no dissolve row nothing changes.
+v5.3: on a film whose film.json says "product_camera": "locked" a footage shot whose two stills are the same picture is
+a held product screen: pairs.json marks it `held` (and not `static`) and the listing prints HELD. Cards keep `static`,
+and so does every shot of a film without the key.
 """
 import json
 import math
@@ -244,11 +253,14 @@ def snapshot(scene, project=None, name='film', at=(), out_dir=None, golden_dir=N
 
 # ------------------------------------------------------------------------------------------------ first / last frame pairs
 PAIR_IN, PAIR_MIN, PAIR_STATIC = 0.1, 0.3, 0.5
+PAIR_DISSOLVE = 0.3                 # v5.3: the END still of a segment that leaves through a ledger dissolve, seconds before the window opens
 
 
-def plan_pairs(project, name='film', total=None, fps=30):
+def plan_pairs(project, name='film', total=None, fps=30, spans=None):
     """[(label, t0, t1)] — every segment of the film: title card, each shot, closing card (shots.js via node; else
-    out/timeline.json shots; else the spans between cuts)."""
+    out/timeline.json shots; else the spans between cuts). t0 and t1 are the times of the START and the END still.
+    `spans`, when a list is given, gets one (from, to) for every segment of the plan, in the plan's order: the segment as
+    pairs.json lists it, which for a segment that leaves through a ledger dissolve runs to where the window opens."""
     info = load_shots(project, name)
     segs = []
     if info:
@@ -284,12 +296,67 @@ def plan_pairs(project, name='film', total=None, fps=30):
             edges = [0.0] + sorted(c for c in T.get('cuts', []) if 0 < c < total) + [total]
             for i in range(len(edges) - 1):
                 segs.append(('seg%d' % (i + 1), edges[i], edges[i + 1]))
+    # v5.3: a segment that leaves through a ledger dissolve (out/timeline.json seams, type dissolve, the window ending on the
+    # cut) is mostly the next shot in its last tenth of a second, so its END still is taken before the window opens. A
+    # segment the window would leave shorter than PAIR_MIN keeps its own end; a ledger without a dissolve changes nothing.
+    # The still is read PAIR_DISSOLVE (0.3 s) before the window, not PAIR_IN (0.1 s): the frames next to a dissolve are softer
+    # in the encoded film, and `pair words` reads the text of that still. A segment too short to hold the still at least one
+    # frame after its START still keeps the 0.1 s. A row whose window does not open before its own cut (a time that is not
+    # a finite number included) is not a window: the END still never leaves its segment.
+    diss = []
+    try:
+        with open(os.path.join(project, 'out', 'timeline.json'), encoding='utf-8') as fh:
+            diss = [(float(w['t0']), float(w['cut'])) for w in (json.load(fh).get('seams') or []) if isinstance(w, dict) and w.get('type') == 'dissolve'
+                    and isinstance(w.get('t0'), (int, float)) and isinstance(w.get('cut'), (int, float))]
+    except (OSError, ValueError, AttributeError):
+        pass
     out = []
     for lab, a, b in segs:
+        opens = next((w0 for w0, c in diss if abs(c - b) <= 0.05 and w0 - a >= PAIR_MIN and w0 < c), None)
+        b = b if opens is None else opens
         if b - a < PAIR_MIN:
             continue
-        out.append((lab, CAN.snap(a + PAIR_IN, fps), CAN.snap(max(a + PAIR_IN, b - PAIR_IN - 0.5 / fps), fps)))
+        start, end = CAN.snap(a + PAIR_IN, fps), CAN.snap(max(a + PAIR_IN, b - PAIR_IN - 0.5 / fps), fps)
+        if spans is not None:
+            spans.append((round(start - PAIR_IN, 3), round(end + PAIR_IN, 3)))
+        if opens is not None:
+            early = CAN.snap(opens - PAIR_DISSOLVE - 0.5 / fps, fps)
+            if early >= start + 1.0 / fps - 1e-9:        # never earlier than one frame after the START still
+                end = early
+        out.append((lab, start, end))
     return out, total
+
+
+def _locked(project):
+    """True when <project>/film.json says "product_camera": "locked" (v5.3)."""
+    try:
+        with open(os.path.join(project, 'film.json'), encoding='utf-8') as fh:
+            cfg = json.load(fh)
+    except (OSError, ValueError):
+        return False
+    return isinstance(cfg, dict) and str(cfg.get('product_camera') or '').strip().lower() == 'locked'
+
+
+def _is_shot(label):
+    """A pair label that plan_pairs() gave to a footage shot (the clip's name), as against the title card, the closing
+    card and a span between two cuts of a timeline that lists no shots."""
+    return label not in ('title', 'close') and not re.match(r'seg\d+$', label)
+
+
+def mark_held(rows, locked):
+    """v5.3: on a locked film a footage shot whose two stills are the same picture is a held product screen, not a shot
+    that never moved: such a row gets `held` and loses `static`. A film with no camera policy is left as it was."""
+    for row in rows if locked else []:
+        if row.get('static') and _is_shot(str(row.get('label'))):
+            row['held'], row['static'] = True, False
+    return rows
+
+
+def pair_note(row):
+    """What the --pairs listing says after a pair: HELD for a held product screen, STATIC for a shot that never moved."""
+    if row.get('held'):
+        return '  HELD (%.2f%%)' % row['changed_pct']
+    return '  STATIC (%.2f%%)' % row['changed_pct'] if row.get('static') else ''
 
 
 def _film_frame(film, t, path, w, h, png=False):
@@ -313,13 +380,14 @@ def pairs(source, project=None, name='film', out_dir=None, png=False, fps=30, to
             total = float(r.stdout.strip())
         except ValueError:
             total = None
-    plan, total = plan_pairs(project, name, total, fps)
+    spans = []                                       # one (from, to) a pair, in the plan's order: the segment the pair stands for, as pairs.json lists it
+    plan, total = plan_pairs(project, name, total, fps, spans)
     rows, errors = [], []
     w, h = (1280, 720) if png else (GOLDEN_W, GOLDEN_H)
     ext = 'png' if png else 'jpg'
     if is_film:
-        for lab, a, b in plan:
-            row = {'label': lab, 't0': round(a - PAIR_IN, 3), 't1': round(b + PAIR_IN, 3)}
+        for (lab, a, b), (s0, s1) in zip(plan, spans):
+            row = {'label': lab, 't0': s0, 't1': s1}
             for side, t in (('start', a), ('end', b)):
                 dst = os.path.join(out_dir, '%s_%s.%s' % (lab, side, ext))
                 if _film_frame(source, t, dst, w, h, png):
@@ -333,8 +401,8 @@ def pairs(source, project=None, name='film', out_dir=None, png=False, fps=30, to
         errors.extend(meta.get('errors', []))
         by_t = {round(float(k), 4): v for k, v in files.items()}
         from PIL import Image
-        for lab, a, b in plan:
-            row = {'label': lab, 't0': round(a - PAIR_IN, 3), 't1': round(b + PAIR_IN, 3)}
+        for (lab, a, b), (s0, s1) in zip(plan, spans):
+            row = {'label': lab, 't0': s0, 't1': s1}
             for side, t in (('start', a), ('end', b)):
                 src = by_t.get(round(t, 4))
                 if not src:
@@ -357,6 +425,7 @@ def pairs(source, project=None, name='film', out_dir=None, png=False, fps=30, to
                 row['static'] = row['changed_pct'] < PAIR_STATIC
             except Exception:
                 pass
+    mark_held(rows, _locked(project))                # v5.3: a recorded screen that holds on a locked film is `held`, not `static`
     sheet = pairs_sheet(rows, os.path.join(out_dir, 'pairs.jpg'))
     rep = {'source': source, 'total': total, 'pairs': rows, 'sheet': sheet, 'errors': errors, 'ok': not errors and bool(rows)}
     json.dump(rep, open(os.path.join(out_dir, 'pairs.json'), 'w', encoding='utf-8'), indent=1, default=str)
@@ -420,6 +489,78 @@ def selftest_pairs():
     from PIL import Image
     with Image.open(rep['sheet']) as im:
         check(im.size == (960, 270 * 4), 'sheet is 2 columns x 4 rows (%s)' % (im.size,))
+    # v5.3: on a locked film the footage shot that never moved is a held product screen; cards, and every shot of a film
+    # without the key, keep `static`
+    plain = rep['pairs'][2]
+    json.dump({'name': 'film', 'product_camera': 'locked'}, open(os.path.join(d, 'film.json'), 'w'))
+    got = {r['label']: r for r in pairs(film, project=d)['pairs']}
+    check('held' not in plain and pair_note(plain).startswith('  STATIC (') and got['b'].get('held') is True and got['b'].get('static') is False
+          and pair_note(got['b']).startswith('  HELD (') and not any('held' in got[k] for k in ('title', 'a', 'close')) and pair_note(got['a']) == '',
+          'a locked film: the footage shot that never moved is marked held, not static, and listed as HELD (%s); without the key it is STATIC, as before'
+          % pair_note(got['b']).strip())
+    card = lambda lab: mark_held([{'label': lab, 'static': True, 'changed_pct': 0.0}], True)[0]
+    check(all(card(k).get('static') is True and 'held' not in card(k) for k in ('title', 'close', 'seg2'))
+          and mark_held([{'label': 'b', 'static': True}], False) == [{'label': 'b', 'static': True}]
+          and not _locked(os.path.join(d, 'out')) and _locked(d),
+          'a card that does not move stays static on a locked film; the mark needs "product_camera": "locked" in film.json')
+    os.remove(os.path.join(d, 'film.json'))
+    # v5.3: a segment that leaves through a ledger dissolve gets its END still 0.3 s before the window opens (plan only, no new frames)
+    tlp = os.path.join(d, 'out', 'timeline.json')
+    tl = json.load(open(tlp, encoding='utf-8'))
+    listed = {}
+
+    def plan():
+        """{label: (START, END)} of the plan as the timeline now gives it; `listed` gets {label: (from, to)}, the span pairs.json lists."""
+        got = []
+        segs = plan_pairs(d, total=total, spans=got)[0]
+        listed.clear(); listed.update(zip((lab for lab, _, _ in segs), got))
+        return dict((lab, (a, b)) for lab, a, b in segs)
+    late = lambda a, b: (CAN.snap(a + PAIR_IN, fps), CAN.snap(max(a + PAIR_IN, b - PAIR_IN - 0.5 / fps), fps))     # a segment a..b as 5.2.6 reads it
+    near = lambda opens, t: PAIR_DISSOLVE - 1e-6 <= opens - t <= PAIR_DISSOLVE + 1.0 / fps + 1e-6                     # 0.3 s before the window, to the frame
+    base = plan()
+    base_listed = dict(listed)
+    check(base == {'title': late(0.0, 1.5), 'a': late(1.5, 3.5), 'b': late(3.5, 5.0), 'close': late(5.0, 6.0)}
+          and base_listed == dict((k, (round(s - PAIR_IN, 3), round(e + PAIR_IN, 3))) for k, (s, e) in base.items())
+          and [(r['t0'], r['t1']) for r in rep['pairs']] == [base_listed[k] for k in ('title', 'a', 'b', 'close')],
+          'no dissolve in the ledger: every still is where 5.2.6 takes it, the END 0.1 s before the cut (a: %.3f), and pairs.json lists the same spans' % base['a'][1])
+    tl['seams'] = [{'id': 'title->a', 'cut': 1.5, 't0': 1.0, 't1': 1.5, 'type': 'dissolve', 'technique': 'dissolve', 'dur': 0.5},
+                   {'id': 'a->b', 'cut': 3.5, 't0': 3.0, 't1': 3.5, 'type': 'dissolve', 'technique': 'dissolve', 'dur': 0.5},
+                   {'id': 'b->close', 'cut': 5.0, 't0': 4.66, 't1': 5.42, 'type': 'cut', 'technique': 'cut-the-curve'}]
+    json.dump(tl, open(tlp, 'w'))
+    got = plan()
+    check(near(3.0, got['a'][1]) and near(1.0, got['title'][1]) and got['a'][1] < late(1.5, 3.0)[1] and got['title'][1] < late(0.0, 1.0)[1],
+          'a shot and a card that leave through a dissolve: the END still is read %.1f s before the window opens (a: %.3f; 0.1 s before it is %.3f; with no dissolve %.3f)'
+          % (PAIR_DISSOLVE, got['a'][1], late(1.5, 3.0)[1], base['a'][1]))
+    check(got['b'] == base['b'] and got['close'] == base['close'] and all(got[k][0] == base[k][0] for k in base), 'every START still, and the END of a segment that leaves on another seam, are where they were')
+    check(listed['a'] == (1.5, round(late(1.5, 3.0)[1] + PAIR_IN, 3)) and listed['title'] == (0.0, round(late(0.0, 1.0)[1] + PAIR_IN, 3))
+          and listed['b'] == base_listed['b'] and listed['close'] == base_listed['close'],
+          'pairs.json lists a segment that leaves through a dissolve up to where the window opens (a: %.3f to %.3f), every other segment as before' % listed['a'])
+    tl['seams'][1]['t0'] = 1.92
+    json.dump(tl, open(tlp, 'w'))
+    short = plan()['a']
+    check(short == late(1.5, 1.92) and abs(short[1] - 1.8) < 1e-6,
+          'a short beat (0.42 s before its window): %.1f s before the window is not a frame after the START still (%.3f), so the END still keeps the 0.1 s (%.3f)'
+          % (PAIR_DISSOLVE, short[0], short[1]))
+    tl['seams'][1]['t0'] = 1.96
+    json.dump(tl, open(tlp, 'w'))
+    edge = plan()['a']
+    check(abs(edge[1] - (edge[0] + 1.0 / fps)) < 1e-6 and near(1.96, edge[1]), 'a beat just long enough (0.46 s): the END still is one frame after the START still (%.3f)' % edge[1])
+    tl['seams'][1]['t0'] = 1.7
+    json.dump(tl, open(tlp, 'w'))
+    check(plan()['a'] == base['a'], 'a window that would leave less than %.1f s of the segment does not move its END still' % PAIR_MIN)
+    odd = []
+    for t0 in (4.2, 3.5, float('inf'), float('nan')):    # opens after its cut, on its cut, at no finite time (json writes Infinity and NaN)
+        tl['seams'][1]['t0'] = t0
+        json.dump(tl, open(tlp, 'w'))
+        odd.append(plan()['a'] == base['a'] and listed['a'] == base_listed['a'])
+    check(all(odd), 'a dissolve row whose window does not open before its own cut is not a window: the END still stays in its segment, where 5.2.6 takes it')
+    # a clip that carries the name of a card gives two rows with one label: each keeps its own span, as on 5.2.6
+    tl['seams'], tl['shots'][1]['clip'] = [], 'close'
+    json.dump(tl, open(tlp, 'w'))
+    twice = []
+    segs = plan_pairs(d, total=total, spans=twice)[0]
+    check([lab for lab, _, _ in segs] == ['title', 'a', 'close', 'close'] and twice == [base_listed[k] for k in ('title', 'a', 'b', 'close')],
+          'a clip named like a card: two rows with one label, and pairs.json lists each with its own span (%s and %s)' % (twice[2:3], twice[3:4]))
     shutil.rmtree(d, ignore_errors=True)
     print('selftest pairs ' + ('PASS' if ok else 'FAIL'))
     return ok
@@ -498,7 +639,7 @@ def main(argv):
             print(json.dumps(rep, indent=1, default=str)); return 0 if rep['ok'] else 1
         for r in rep['pairs']:
             print('  %-10s %6.2f–%-6.2f  start %s  end %s%s' % (r['label'], r['t0'], r['t1'], os.path.basename(r.get('start', {}).get('file', '?')),
-                  os.path.basename(r.get('end', {}).get('file', '?')), '  STATIC (%.2f%%)' % r['changed_pct'] if r.get('static') else ''))
+                  os.path.basename(r.get('end', {}).get('file', '?')), pair_note(r)))
         print('pairs sheet  %s' % (os.path.relpath(rep['sheet']) if rep['sheet'] else 'none'))
         for e in rep['errors']:
             print('  ' + e)

@@ -1,0 +1,16 @@
+{
+ "id": "control-room",
+ "intent": "A dim operations room lit by its screens: cool and low-key, with the screens bright but not clipped.",
+ "adjust": {
+  "exposure": -0.30,
+  "contrast": 0.12,
+  "blacks": 0.03,
+  "temperature": -0.40,
+  "saturation": -0.15,
+  "shoulder": 0.45,
+  "split_tone": {"pivot": 0.42, "shadow_tint": [-0.018, 0.0, 0.026], "highlight_tint": [-0.006, 0.006, 0.012], "amount": 1.0}
+ },
+ "strength": {"default": 0.5, "min": 0.3, "max": 0.7},
+ "use_for": ["control room", "operations centre", "server room", "night interior"],
+ "never_for": ["product screen", "daylight exterior"]
+}

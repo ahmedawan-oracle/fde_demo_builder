@@ -1,111 +1,107 @@
-/* shots.example.js — the edit for film.example.html (fictional Acme sample, v5). Loaded after timeline.js.
+/* shots.example.js — the edit for film.example.html (fictional Acme sample, v5.3). Loaded after timeline.js.
 
-   Write every framing in the view you think in (the page band, or a crop of the screen) — then
-   FOOT.fullscreen() maps it onto the ORIGINAL full product screen. A shot with `establish` opens on the
-   whole screen, holds, and pushes into that framing: viewers see where they are before they see detail.
-   Every t0 is a spoken word: wt(phase, word). node check_cues.js fails if any cue doesn't resolve.
-   Camera rules (references/camera-moves.md): pushes 1.0–2.0 s, dwell ≥ 1 s between moves, never above
-   2× the recording's pixels (node scenes/lib/camera.js --curves … prints the pose ladder and the budget).
+   The film is locked (film.json "product_camera": "locked"): every recorded screen is shown whole, at the size it was
+   recorded, and it does not move. So a shot here has no establish, no moves, no framed start (s0 / c0) and no staged
+   window; `node scenes/lib/camera.js --curves ...` refuses the build when one creeps in (references/product-camera.md).
+   What leads the eye instead:
+     highlights   HL[clip]: a marker over the product's own text (kind 'mark'), an outline (kind 'box'), keyed to the
+                  spoken word. Every rect below was read off the clip's own picture:
+                      python gates/highlight_gate.py --find nb "late orders: 412"
+                      python gates/highlight_gate.py --find answer "3" --box --n 2
+     scroll       FOOT.withScroll(shot, stops, {HL}) writes the page's scroll steps from its stops: 800 px a second at
+                  most, a second of rest before each step, landing 0.3 s before the cue. A stop takes its time from a
+                  highlight (hl: its cue) or from a word (cue:), and its place from `y`, chosen here so that neither
+                  edge of the page band cuts a line of text: the notebook's parts are 425 px apart, so each stop
+                  shows two whole parts with white page at both edges. A page that continues beyond its band gets a
+                  soft edge.
+     captions     the burned-in caption lies on a blank part of a product screen or it is not burned in over that
+                  screen, and a line that the screen itself spells out is not captioned as well. This film burns none
+                  in over its product screens (scenes/captions.json): the notebook fills its band and scrolls under
+                  the lane, the typed question is its own caption, and the answer card shows the sentence the voice
+                  reads while a marker is drawn over it as the voice starts to read it. The lane shows one line, the
+                  narrator's second sentence over the opening card (phase today): no screen spells it out, and the
+                  ground under the card is blank. The first sentence (phase hook) is dropped like the rest: the card
+                  types the question while the narrator says it, and the kicker carries the sentence's first two words.
+   Every t0 is a spoken word or the start of a phase. node check_cues.js fails if a cue does not resolve.
 
-   v5.1: FILM.holds declares the hold window of each recreated segment (fraction of the segment after which only the
-         background may move); a footage shot that ends on a held state carries `hold:` itself; a shot that plays a
-         window of a seq clip can take its play{} numbers from tools/cutlist.py (scenes/cutlist_data.js → CUTLIST.<clip>).
-   v5 additions in this file
-     FILM.dive      the opener reveal's receipt (REVEAL.plan, pure arithmetic, same in node and the browser):
-                    the first still dives onto the staged notebook window and the lane takes over on dive.end
-     FILM.openEnd   = dive.at — the title card cuts out as the plate appears (seams.json: a match-cut row)
-     staged: true   the one footage beat that keeps the window bezel + wallpaper (lib/stage.js); the others
-                    open on the whole screen and zoom, as before
-     FILM.stage / FILM.marks / FILM.receipt / FILM.hook* / FILM.close*   the copy and geometry the scene draws
-   Craft decisions (the sample's review): the question beat stays on the whole screen for the typing and pushes
-   only ×1.15 onto the chat column (thread + composer) — a deep push onto a bottom-edge composer left most of the
-   frame as dimmed nothing; the notebook push lands the boxed output row in the upper-middle third with blank page
-   beside it for the call-out; lower thirds are short, carry no stripe, and sit above the caption lane. */
+   Joins (seams.json; references/joins-and-page-fades.md): a card and a product screen meet in a dissolve, and so do two
+   surfaces (the notebook, then the chat). Inside the chat the take goes on: `seam: true` hands one clip to the next
+   with no visible change. The first shot starts on P.nb (FILM.openEnd) and the last ends on P.close, the same
+   expressions the ledger's rows cut on, and no shot that leaves through a dissolve carries `hold:`.
+
+   FILM.holds declares the hold window of each card (the fraction of the segment after which only the background may
+   move; gates/hold_gate.py). A card that leaves through a dissolve ends its row where the dissolve opens.
+   FILM.hook* / title / close*   the copy the scene draws.   FILM.cursor   when the redrawn pointer is on screen. */
 (function (root) {
   const T = root.TX, P = T.P, wt = T.wt, R = root.FOOT.REVEAL;
-  const RV = root.REVEAL || (typeof require === 'function' ? require('./lib/reveals.js') : null);
-
-  // the opener: a heroDive of the notebook's first still lands on "notebook"; the lane starts on the frame it ends
-  const DIVE = RV.plan({ kind: 'heroDive', land: wt('nb', 'notebook') });
-  /* the opener reveal rides into out/timeline.json so reveal_gate measures its hand-over (a planned reveal with no ledger row
-     would let the three reveal gates pass without looking) */
-  const STAGE_OPTS = { wallpaper: 'mesh', padding: 64, bezel: 'window', title: 'Acme Console' };
-  if (typeof global !== 'undefined') {
-    // target = the staged footage rect in stage px (lib/stage.js geometry of the same options the scene mounts with), so
-    // reveal_gate can render the clip's own still into it and compare with the hand-over frame
-    const SG = root.STAGE || (typeof require === 'function' ? require('./lib/stage.js') : null);
-    const fr = SG ? SG.geometry(STAGE_OPTS).footage : { x: 0, y: 0, w: 1280, h: 720 };
-    global.__ledgers = global.__ledgers || {};
-    global.__ledgers.reveals = [Object.assign({ id: 'open', kind: 'heroDive', clip: 'nb' }, DIVE, { target: [+fr.x.toFixed(2), +fr.y.toFixed(2), +fr.w.toFixed(2), +fr.h.toFixed(2)] })];
-  }
 
   // the typed question: line box + word ends measured with `extract_clips.py --word-ends`
-  const RVQ = { lines: [[522, 982, 991, 1012]], sync: 'ask', tailPxs: 260, bg: '#ffffff',
+  const RVQ = { lines: [[522, 982, 991, 1012]], sync: 'ask', tailPxs: 260,
     ends: [572, 632, 691, 730, 791, 854, 902, 935, 988] };
-  // the send lands on the word "send"; the typed line is complete 1.4 s earlier, so the air reads as a breath
-  const SEND = Math.max(R.end(RVQ, T) + 0.2, P.answer + 0.1);
-  // the real send frames (clip 'send', 52 frames from 15.05 s) run until the answer card has settled; the still takes over
-  const ANSWER_AT = SEND + 0.45 + 1.75;
+  // the click on Send: a short breath after the last typed glyph. The 52 real frames of the send (clip 'send', from
+  // 15.05 s of the recording) then play at the speed they were recorded: the question lifts into its bubble, the
+  // answer card arrives 1.45 s after the click and has settled when the still takes over
+  const SEND = R.end(RVQ, T) + 0.3;
+  const ANSWER_AT = SEND + 1.75;
+  // the assistant reads the card aloud, so the card is up before its first word (vo_script.py: "pause" on the ask phase)
+  if (ANSWER_AT > P.answer + 0.05) throw new Error('shots.js: the answer card settles at ' + ANSWER_AT.toFixed(2) + ' s, after the answer line starts (' + P.answer.toFixed(2) + ' s): lengthen "pause" on the ask phase in vo_script.py');
+
+  // highlights in DOC px (pages) or source px (stills), keyed to a spoken word. On the notebook: the output row of
+  // Part 2 while the filter is named (it starts just before its word and leaves on "counts"), then the row of Part 3,
+  // which carries the figure, from the word that says it. On the answer card: an outline around the figure, and the
+  // two lines of the sentence it opens, one rect per text line (rs).
+  const HL = {
+    nb: [ { id: 'flt', kind: 'mark', r: [28, 665, 243, 37], cue: ['nb', 'filters'], dt: -0.15, until: ['nb', 'counts'] },
+          { id: 'late', kind: 'mark', r: [28, 1113, 601, 37], cue: ['nb', 'three'] } ],
+    answer: [ { id: 'fig', kind: 'box', r: [534, 435, 41, 54], cue: ['answer', 'Three'], until: ['answer', 'Central'] },
+              { id: 'ans', kind: 'mark', rs: [[592, 445, 623, 37], [546, 493, 457, 38]], cue: ['answer', 'regions'] } ]
+  };
 
   root.FILM = {
-    dive: DIVE,
-    openEnd: DIVE.at,                       // recreated title card until the plate appears
-    close: P.close,                         // recreated closing card from here
+    openEnd: P.nb,                          // the title card until here: the title->notebook dissolve ends on this cut
+    close: P.close,                         // the closing card from here: the answer->close dissolve ends on this cut
     send: SEND,
-    title: 'Monday, answered.',
-    heroWord: 'answered',
-    subtitle: 'From an analyst’s notebook to a question anyone can ask',
-    caption: 'Fictional company · synthetic data',
+    title: 'The Monday question',
+    heroWord: 'question',
+    subtitle: 'Asked where the data already is',
+    caption: '',                            // a data tag above the title card's headline (#tCap). This film writes none there: the narrator says it over that card, and the hook card carries the tag (hookLabel). A film that tags its title card writes the tag text here
     hookKicker: 'Every Monday',
-    hookQuestion: 'Which regions missed the on-time target last week?',   // the old way: a colleague, a day later
+    // the old way: the question goes to a colleague, who answers a day later. It is the question the product is asked
+    // in beat 05, word for word (the `ask` line of vo_script.py and the typed line of the recording): the title card
+    // calls it "the same question", so the two may not differ by a word. It is the one string here that is also a
+    // narration line, which is why qa.json lists it under text.exempt (QA row `text budget`)
+    hookQuestion: 'Which regions missed their on-time delivery target last week?',
     hookReply: 'On it. I will have it by tomorrow.',
-    hookLabel: 'recreated · fictional',
-    closeKicker: 'One notebook · One question',
-    closeTitle: 'One answer the whole team can trust.',
-    closeSub: 'Monday, answered.',
-    receipt: ['grounded in the notebook', 'same governed data', 'traceable'],
-    kpiLabel: 'regions over target',
-    kpiSub: 'Part 3 · synthetic data',
-    kpiRect: { x: 820, y: 236, w: 340, h: 136 },   // stage px: the call-out sits on blank page beside the boxed output row, never on code or prose
-    stage: STAGE_OPTS,
-    // move first, then hold (gates/hold_gate.py): the recreated segments' hold windows. The close card is complete by the
-    // end of the narration and holds through the tail while the credit lands; the hook and the title waive theirs in the
-    // storyboard (every element lands on its spoken word up to the cut). Footage shots declare `hold:` per shot instead.
-    holds: [ { id: 'close', t0: P.close, t1: T.total + 3.6, hold: 0.55, bg: 1.0 } ],
-    // footage-space rects (source px of the 1920x1080 recording) the hand-drawn layer points at
-    marks: { composer: { x: 500, y: 960, w: 1360, h: 80 }, send: { x: 1738, y: 972, w: 104, h: 56 },
-             figure: { x: 548, y: 460, w: 36, h: 47 } },            // == claims.json figures[0].rect
-    // lower thirds (OVL.lowerThird): bottom in 1080 px — above the caption lane, so the lane never lifts onto product text;
-    // the question beat's is a 2 s hand-off (one voice owns the hero line, the typed question is its own caption)
-    acts: [ { label: 'THE ANALYST', text: 'Build it where the data is.', t0: DIVE.end, phase: 'nb', bottom: 260 },   // 260: clear of the caption lane (200 collided with the first notebook caption for 0.5 s)
-            { label: 'THE OPERATIONS LEAD', text: 'Ask it where the work is.', t0: P.ask, dur: 2.0, phase: 'ask', bottom: 260 } ]
+    hookLabel: 'fictional · synthetic data',   // film.json labels.synthetic_data: the data tag, on screen from the first beat
+    closeKicker: 'From data the team already trusts',
+    closeTitle: 'The answer comes before the first meeting.',
+    closeSub: 'Acme Console',
+    // move first, then hold (gates/hold_gate.py). The title card has said everything by "asked" and holds until its
+    // dissolve opens (0.5 s before FILM.openEnd, the dur of the seams.json row). The close card is complete by the end
+    // of the narration and holds through the tail while the credit lands. The opening card waives its hold in the
+    // storyboard, in both of its beats: the question types to the end of the first line, and in the second the reply
+    // streams in up to the word answer while the caption lane changes under the card to the end of the line.
+    holds: [ { id: 'title', t0: P.title, t1: P.nb - 0.5, hold: 0.8 },
+             { id: 'close', t0: P.close, t1: T.total + 3.6, hold: 0.7, bg: 1.0 } ],
+    // the presenter's hand, redrawn from events.jsonl: recording second 13.7 plays from 1.35 s before the click, so the
+    // pointer travels to Send while the last words are typed and its click lands on the frame the send plays from
+    cursor: [ { t0: SEND - 1.35, t1: ANSWER_AT, src: 13.7 } ]
   };
 
-  // the views the edit below is written in: [x, y, width] of the source rect (1920x1080 recording)
-  const VIEW = { nb: [480, 150, 1400], q: [0, 0, 1920], send: [0, 0, 1920], answer: [0, 0, 1920] };
-
-  root.SHOTS = root.FOOT.fullscreen([
-    // the notebook keeps its window (staged): a gentle push into the page, two real scrolls, then onto the Part 3 output
-    { t0: DIVE.end, t1: P.ask, clip: 'nb', seam: true, staged: true, y0: 0, s0: 0.875, c0: [640, 360], establish: { hold: 0.9, dur: 1.2 },
-      scroll: [ { t0: wt('nb', 'filters') - 0.3, dur: 1.1, y: 760 },
-                { t0: wt('nb', 'counts') - 0.3, dur: 1.1, y: 1380 } ],
-      // lands as "Three" is spoken: the boxed output row in the upper-middle third, blank page to its right for the call-out
-      moves: [ { t0: wt('nb', 'region') - 0.2, dur: 1.0, s: 1.15, c: [600, 330], ease: 'io' } ] },
-
-    // the question beat: the whole screen for the typing, then a ×1.15 push onto the chat column (thread above, composer below)
-    { t0: P.ask, t1: SEND, clip: 'q', reveal: RVQ, s0: 1.0, c0: [640, 360],
-      moves: [ { t0: P.ask + 0.5, dur: 1.0, s: 1.15, c: [720, 400], ease: 'out' } ] },
-    // the comma: 0.45 s between the last typed word and the send, so the result reads as caused (same pose as the typing ends on)
-    { t0: SEND, t1: ANSWER_AT, clip: 'send', play: { at: SEND + 0.45 }, s0: 1.15, c0: [720, 400], seam: true,
-      moves: [ { t0: SEND + 0.5, dur: 0.8, s: 1.0, c: [640, 360], ease: 'io', abs: true } ] },      // back to the whole screen, then hold
-    // the answer card, held on the whole screen: the hand-drawn circle lands on its figure, the light leak takes it to the close
-    // the shot's own contract (gates/spec_gate.py): words that may never show on its frames, the figure it must trace, the study it borrows from
-    { t0: ANSWER_AT, t1: P.close, clip: 'answer', s0: 1.0, c0: [640, 360], seam: true,
+  root.SHOTS = [
+    // the notebook, whole and still. The page rests on Parts 1 and 2, scrolls one part down before "filters" and one
+    // more before "region", so the part the analyst names is the upper one of the two in the band. At each stop both
+    // edges of the band lie on white page between two parts (doc px, checked by `edges clean`)
+    root.FOOT.withScroll({ t0: P.nb, t1: P.ask, clip: 'nb', run: 'notebook', y0: 0 },
+      [ { hl: 'flt', y: 425 }, { y: 850, cue: ['nb', 'region'] } ], { HL: HL }),
+    // the chat, one take in three clips. The question is uncovered word by word as it is spoken (the typed line is real
+    // pixels; a plate lifts off it), then the real send plays, then the settled answer holds while it is read aloud
+    { t0: P.ask, t1: SEND, clip: 'q', run: 'chat', reveal: RVQ },
+    { t0: SEND, t1: ANSWER_AT, clip: 'send', run: 'chat', play: { at: SEND }, seam: true },
+    // the shot's own contract (gates/spec_gate.py): words that may never show on its frames, the figure it must trace
+    { t0: ANSWER_AT, t1: P.close, clip: 'answer', run: 'chat', seam: true,
       spec: { forbidden: ['TODO', 'lorem', 'placeholder'], claims: ['regions_over_target'], references: [] } }
-  ], VIEW);
+  ];
 
-  // highlights in DOC px (pages) or source px (stills), keyed to a spoken word
-  root.HL = {
-    nb: [ { id: 'late', kind: 'box', r: [16, 1612, 520, 30], cue: ['nb', 'Three'], dt: 0 } ]   // Part 3 output row
-  };
+  root.HL = HL;
 })(typeof window !== 'undefined' ? window : globalThis);

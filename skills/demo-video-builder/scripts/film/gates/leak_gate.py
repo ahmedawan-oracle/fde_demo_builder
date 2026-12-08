@@ -6,7 +6,21 @@
                the finished MP4) is scanned for identifiers. FAIL on any hit that is on screen and not neutralised by a
                declared mask; the hits are written to leaks.json for tools/mask_propose.py.
     leak ocr   which OCR backend ran and how fast. Never FAILs: with no backend it reads "WARN ocr backend unavailable"
-               and the regex detectors are skipped while the avatar and denylist detectors still run.
+               and the regex detectors are skipped while the avatar and denylist detectors still run. When frames
+               were left unread it says how many: "read 23 of 431 extracted frames" (a seq is sampled, see 1).
+
+WHAT IS READ, IN NUMBERS (v5.3). This gate samples. Of a seq it reads every 15th frame, at most 8 a clip; of a run
+at most 60 frames go to the text engine. The finished film is not read unless qa.json asks for it:
+    "leak": {"film_every": 3.5}     one frame of the finished MP4 every 3.5 s (the first at 1.0 s), read in addition
+                                    to the 60-frame budget, for at most `film_budget_s` (600) seconds of reading
+    "leak": {"film_frames": 12}     the older form: 12 evenly spaced frames, inside the budget
+Without either key the film is not opened, as before. On the cadence the credit line the build stamps on the end
+screen (credit.py: its text, its place, the last seconds of the film) is not read as a leak: a creator who lists his
+own name as never on screen, because the recordings show it, would otherwise fail on the plugin's own signature. The
+`leak ocr` detail says when the line was left out; a film with "creator_credit": false has no such line. The older
+`film_frames` form reads the end screen as it always did. One name that must stay out of every frame is the job of
+tools/name_scrub.py (it reads every distinct screen of a clip and blurs only the name's letters) and of
+gates/name_scan_gate.py (it reads the finished film); see references/generic-cut.md.
 
 WHY A PIXEL GATE. The `hygiene` gate in qa_film.py reads authored text (narration, scene, shots). A recording bakes
 its leaks into pixels: the address bar (tenancy host, session id, an id_token), the account avatar, a user name in
@@ -31,8 +45,17 @@ METHOD, FROM FIRST PRINCIPLES
      pass takes longer than `slow_ms` (10 000 ms) and winocr imports (the detail says so); set leak.backend to pin
      one engine. The selftests probe the fastest engine first to stay inside their 60 s budget (on this machine the
      1280x720 fixture frame with 20 lines takes 33 s on rapidocr and 0.4 s on winocr).
+     (v5.3) `"backend": "fast"` prefers the fast engine when it is installed: winocr first, rapidocr when winocr
+     does not import. A film whose film.json carries `product_camera` (every film scaffolded on v5.3) gets `fast`
+     when qa.json names no backend. Measured here: once winocr is loaded in a process (another gate loaded it),
+     rapidocr no longer imports, and `auto` spends 19 s finding that out before it uses winocr. `auto` itself, and
+     every project without `product_camera`, are unchanged.
      Frames wider than `ocr_width` (1920) are downscaled for OCR and the boxes scaled back; pages
-     taller than 2000 px are read in 1080 px strips with a 48 px overlap (duplicates removed by box overlap).
+     taller than 2400 px are read in 1200 px strips with a 64 px overlap (duplicates removed by box overlap).
+     read_line() reads ONE text line from a crop of it (tools/name_scrub.py finds where a name starts and ends
+     by reading narrower and narrower crops): rapidocr runs its recogniser alone on the exact crop, winocr gets
+     the crop on a margin of its own ground colour at three times the size (measured: 180 of 180 UI lines of
+     12 to 20 px read back, 10 ms a crop).
      OCR results are cached in out/leak_ocr_cache.json keyed by file sha1 + backend, so a re-run costs nothing and the
      output is identical with or without the cache.
   3. Regex detectors on each OCR line (raw text and the text with spaces removed, because both engines split or
@@ -77,21 +100,26 @@ METHOD, FROM FIRST PRINCIPLES
      GaussianBlur radius >= 0.45 x text height, never below 6, makes a line unreadable to both engines). The
      timeline (out/timeline.json shots) gives each clip the windows it is on screen; a hit in a clip no shot uses is
      listed with on_screen:false and does not fail.
+     (v5.3) A blur may be frame-ranged: {"blur": [x, y, w, h, r], "frames": [a, b], "move": [[dx, dy], ...]} is
+     on frames a..b of a seq only (the numbers in the file names), moved by its offset for each frame. Such an
+     entry is a declared mask on the frames inside its range and on no other. Entries without "frames" are read
+     as before.
 
 OUTPUT leaks.json {version, backend, frames, hits:[{src, clip, kind, text, box:[x,y,w,h], conf, t0, t1, masked,
 legible, on_screen, fails}], summary}. `text` is redacted to its first 3 and last 2 characters unless qa.json
 leak.full_text is true, so the artefact itself never becomes the leak. No timings or dates are written (the file
 is byte-identical across runs); timings are printed and shown in the gate detail.
 
-    python gates/leak_gate.py --project DIR [--out leaks.json] [--deny FILE] [--backend auto|rapidocr|winocr|none]
-                              [--no-ocr] [--seq-stride N] [--max-frames N] [--full-text] [--json]
+    python gates/leak_gate.py --project DIR [--out leaks.json] [--deny FILE] [--backend auto|fast|rapidocr|winocr|none]
+                              [--no-ocr] [--seq-stride N] [--max-frames N] [--film-every S] [--full-text] [--json]
     python gates/leak_gate.py --scan IMG [IMG ...] [--deny FILE]          ad-hoc frames (exit 1 on any hit)
     python gates/leak_gate.py --selftest [--no-ocr]                       synthetic Acme fixture, < 60 s
     exit 0 clean · 1 findings · 2 usage / error
 
-qa.json knobs (all optional, under "leak"): backend, seq_stride (15), seq_max_frames (8), max_ocr_frames (60),
-ocr_width (1920), src_size ([1920,1080]), avatar {band 0.20, dmin 16, dmax 72, contrast 40}, deny (file),
-deny_terms [], allow_patterns [], ignore [{clip|src, box:[x,y,w,h]}], film_frames (0), full_text (false),
+qa.json knobs (all optional, under "leak"): backend (auto | fast | rapidocr | winocr | none), seq_stride (15),
+seq_max_frames (8), max_ocr_frames (60), ocr_width (1920), src_size ([1920,1080]), avatar {band 0.20, right_of
+0.70, dmin 16, dmax 72, contrast 24}, deny (file), deny_terms [], allow_patterns [], ignore [{clip|src,
+box:[x,y,w,h]}], film_frames (0), film_every (0 = off, seconds), film_budget_s (600), full_text (false),
 cache ("out/leak_ocr_cache.json"), out ("leaks.json").
 """
 import glob, hashlib, io, json, math, os, re, subprocess, sys, time
@@ -105,7 +133,8 @@ VERSION = 1
 
 DEFAULTS = {
     'backend': 'auto', 'seq_stride': 15, 'seq_max_frames': 8, 'max_ocr_frames': 60, 'ocr_width': 1920,
-    'src_size': [1920, 1080], 'dedupe_levels': 1.0, 'text_score': 0.5, 'film_frames': 0, 'full_text': False, 'slow_ms': 10000,
+    'src_size': [1920, 1080], 'dedupe_levels': 1.0, 'text_score': 0.5, 'film_frames': 0, 'film_every': 0, 'film_budget_s': 600,
+    'full_text': False, 'slow_ms': 10000,
     'cache': 'out/leak_ocr_cache.json', 'out': 'leaks.json', 'deny': None, 'deny_terms': [], 'allow_patterns': [],
     'ignore': [], 'mask_cover': 0.8,
     'avatar': {'band': 0.20, 'right_of': 0.70, 'dmin': 16, 'dmax': 72, 'contrast': 24, 'fill': [0.60, 1.0], 'roundness': 0.50, 'radius_cv': 0.20},
@@ -181,6 +210,16 @@ class RapidOcrBackend(OcrBackend):
                         'conf': round(float(conf), 3), 'words': None})
         return out
 
+    def read_line(self, im, variant=0):
+        """The recogniser alone on the exact crop of one line (no detection pass). The second variant adds two pixels
+        of the crop's ground colour all round: a crop that ends on a glyph reads better with a little air."""
+        if variant:
+            im = _on_ground(im, 2)
+        arr = np.asarray(im.convert('RGB'))[:, :, ::-1].copy()
+        res, _ = self.engine(arr, use_det=False, use_cls=False, text_score=0.05)
+        # a row is [box, text, score] (measured on 1.2.3); a version that gives [text, score] for this call is read too
+        return ' '.join(str(r[1] if len(r) > 2 else r[0]) for r in (res or []))
+
 
 class WinOcrBackend(OcrBackend):
     name = 'winocr'
@@ -218,9 +257,41 @@ class WinOcrBackend(OcrBackend):
         return out
 
 
+def _on_ground(im, pad):
+    """`im` on a margin of `pad` px in its own ground colour (the median of its border pixels)."""
+    im = im.convert('RGB')
+    a = np.asarray(im)
+    edge = np.concatenate([a[0], a[-1], a[:, 0], a[:, -1]])
+    out = Image.new('RGB', (im.width + 2 * pad, im.height + 2 * pad), tuple(int(v) for v in np.median(edge, axis=0)))
+    out.paste(im, (pad, pad))
+    return out
+
+
+def read_line(backend, im, variant=0):
+    """The text of ONE text line (v5.3). `im` is the crop of that line, or of a part of it, cut on the line's own
+    rows. A backend that has its own way to read a line (`read_line(im, variant)`) is asked; any other gets the crop
+    on a margin of its ground colour, enlarged, through recognize(). `variant` 0 and 1 are two framings of the same
+    crop (margin 12 px at three times the size, margin 24 px at twice): an engine that misreads one of them
+    usually reads the other, so a caller that needs a sure answer asks for both. Returns '' when nothing is read
+    or the crop is under 4 px on a side."""
+    if backend is None or im.width < 4 or im.height < 4:
+        return ''
+    own = getattr(backend, 'read_line', None)
+    if own is not None:
+        return ' '.join(str(own(im, variant)).split())
+    pad, k = ((12, 3), (24, 2))[1 if variant else 0]
+    big = _on_ground(im, pad)
+    big = big.resize((big.width * k, big.height * k), Image.BICUBIC)
+    lines = sorted(backend.recognize(big), key=lambda ln: (ln['box'][0], ln['box'][1]))
+    return ' '.join(' '.join(str(ln.get('text', '')) for ln in lines).split())
+
+
 def pick_backend(prefer='auto', text_score=0.5, fastest=False):
     """First backend that imports, in the documented order (rapidocr, winocr); `fastest` flips it (selftests, and
-    the slow-frame switch in scan_sources). Returns (backend|None, note)."""
+    the slow-frame switch in scan_sources). `prefer='fast'` (v5.3) is `auto` with the fast engine first.
+    Returns (backend|None, note)."""
+    if prefer == 'fast':
+        prefer, fastest = 'auto', True
     order = (['winocr', 'rapidocr'] if fastest else ['rapidocr', 'winocr']) if prefer in (None, 'auto') else [prefer]
     notes = []
     for name in order:
@@ -277,21 +348,32 @@ def deny_allowance(term):
 
 
 def load_denylist(project, qa_cfg, extra_file=None):
-    """BRIEF.md '## Never on screen' + qa leak.deny file + --deny file + leak.deny_terms. Sorted, unique, >= 2 chars."""
+    """BRIEF.md '## Never on screen' + qa leak.deny file + --deny file + leak.deny_terms. Sorted, unique, >= 2 chars.
+    A comment (<!-- ... -->) in the section is not a term, also when it wraps over several lines: what stands before it
+    and what stands after it stay on their own lines. A wrapped comment is taken out of the section's own text, never
+    out of the whole brief, and it runs from its opener to the first closer after it with no other opener between the
+    two. Everything else is read line by line. So an opener that is never closed, above the section or inside it,
+    leaves the terms that follow it in the list, and so does <!--> or <!--->, an opener that is closed at once."""
     terms = []
     brief = os.path.join(project, ((qa_cfg or {}).get('brief') if isinstance(qa_cfg, dict) else None) or 'BRIEF.md') if project else None
     if brief and os.path.exists(brief):
-        cur = None
-        for raw in open(brief, encoding='utf-8', errors='replace').read().splitlines():
+        cur, body = None, []
+        for raw in open(brief, encoding='utf-8', errors='replace').read().splitlines() + ['## end']:      # the added heading closes the last section
             m = re.match(r'^#{2,3}\s+(.+?)\s*$', raw)
             if m:
-                cur = m.group(1).strip().lower(); continue
+                # first the comments that wrap over lines; a comment on one line is left for the line-by-line reading below, and
+                # <!--> or <!--->, which is closed at once, opens no comment that wraps
+                text = re.sub(r'<!--(?!-?>)(?:(?!<!--).)*?-->', lambda c: '\n' if '\n' in c.group(0) else c.group(0), '\n'.join(body), flags=re.S)
+                for line in text.splitlines():
+                    s = re.sub(r'<!--.*?-->', '', line).strip()
+                    if s.startswith(('- ', '* ')):
+                        s = s[2:].strip()
+                    if s and not s.startswith('#'):
+                        terms.append(s)
+                cur, body = m.group(1).strip().lower(), []
+                continue
             if cur and cur.startswith('never on screen'):
-                s = re.sub(r'<!--.*?-->', '', raw).strip()
-                if s.startswith(('- ', '* ')):
-                    s = s[2:].strip()
-                if s and not s.startswith('#'):
-                    terms.append(s)
+                body.append(raw)
     L = _cfg(qa_cfg)
     for f in [L.get('deny'), extra_file]:
         if f:
@@ -478,6 +560,39 @@ def _windows_for(clip, timeline):
     return sorted(w, key=lambda x: (x[0], x[1] if x[1] is not None else 1e9))
 
 
+def fix_boxes(fixes, frame=None):
+    """[[x, y, w, h]] of the blur entries of a clips.json `fix` list that are declared on one frame (v5.3). A plain
+    entry {"blur": [x, y, w, h, r]} is on every frame. A frame-ranged entry {"blur": [...], "frames": [a, b],
+    "move": [[dx, dy], ...]} is on frames a..b only (the numbers in the file names: f_001.jpg is 1, chrome_0.jpg is
+    0), moved by move[frame - a] (the last offset holds when the list is shorter). `frame` None is a picture with
+    no frame number (a stitched page): every entry counts, at its own place. This is the rule extract_clips.py
+    applies when it bakes the blur."""
+    out = []
+    for f in fixes or []:
+        if not isinstance(f, dict) or 'blur' not in f:
+            continue
+        x, y, w, h = [int(v) for v in f['blur'][:4]]
+        rng = f.get('frames')
+        if frame is not None and isinstance(rng, (list, tuple)) and len(rng) == 2:
+            a, b = int(rng[0]), int(rng[1])
+            if not a <= int(frame) <= b:
+                continue
+            mv = f.get('move')
+            if isinstance(mv, (list, tuple)) and mv:
+                dx, dy = mv[min(int(frame) - a, len(mv) - 1)][:2]
+                x, y = x + int(dx), y + int(dy)
+        out.append([x, y, w, h])
+    return out
+
+
+def _frame_no(path, default):
+    """The number in a frame's file name (f_0123.jpg -> 123): the number a frame-ranged blur is written in. Once a
+    seq has 1000 frames a sort by name puts f_1000.jpg before f_101.jpg, so the place of a file in the sorted list
+    is not its number; `default` is returned for a name of another form."""
+    m = re.search(r'f_(\d+)\.jpg$', os.path.basename(path))
+    return int(m.group(1)) if m else default
+
+
 def _seq_indices(n, stride, cap):
     if n <= 0:
         return []
@@ -522,23 +637,23 @@ def collect_sources(ctx, L):
             except ValueError:
                 meta = {}
         windows = _windows_for(name, timeline)
-        masks = [[int(v) for v in f['blur'][:4]] for f in c.get('fix', []) if isinstance(f, dict) and 'blur' in f]
-        cmasks = [[int(v) for v in f['blur'][:4]] for f in ((c.get('chrome') or {}).get('fix') or []) if isinstance(f, dict) and 'blur' in f]
+        fixes, cfixes = c.get('fix', []), ((c.get('chrome') or {}).get('fix') or [])
         kind = c.get('kind', meta.get('kind', 'still'))
         if kind == 'page':
             band = c.get('band') or meta.get('band') or [0, 0, L['src_size'][0], L['src_size'][1]]
-            add(os.path.join(d, 'page.jpg'), name, 'page', 'doc', 1, 1.0, band, masks, windows)
-            for k, p in enumerate(sorted(glob.glob(os.path.join(d, 'chrome_*.jpg')))):
-                add(p, name, 'chrome', 'frame', k, 1.0, [0, 0, L['src_size'][0], L['src_size'][1]], cmasks, windows)
+            add(os.path.join(d, 'page.jpg'), name, 'page', 'doc', 1, 1.0, band, fix_boxes(fixes), windows)
+            for k, p in enumerate(sorted(glob.glob(os.path.join(glob.escape(d), 'chrome_*.jpg')))):
+                m = re.search(r'chrome_(\d+)\.jpg$', p)                  # a frame-ranged chrome blur names the file's own number
+                add(p, name, 'chrome', 'frame', k, 1.0, [0, 0, L['src_size'][0], L['src_size'][1]], fix_boxes(cfixes, int(m.group(1)) if m else k), windows)
         else:
             crop = c.get('crop') or meta.get('crop') or [0, 0, L['src_size'][0], L['src_size'][1]]
             scale = (float(c['width']) / crop[2]) if c.get('width') and crop[2] else 1.0
-            files = sorted(glob.glob(os.path.join(d, 'f_*.jpg')))
+            files = sorted(glob.glob(os.path.join(glob.escape(d), 'f_*.jpg')))
             if kind == 'seq':
                 for i in _seq_indices(len(files), int(L['seq_stride']), int(L['seq_max_frames'])):
-                    add(files[i - 1], name, 'seq', 'clip', i, scale, crop, masks, windows)
+                    add(files[i - 1], name, 'seq', 'clip', i, scale, crop, fix_boxes(fixes, _frame_no(files[i - 1], i)), windows)
             elif files:
-                add(files[0], name, 'still', 'clip', 1, scale, crop, masks, windows)
+                add(files[0], name, 'still', 'clip', 1, scale, crop, fix_boxes(fixes, 1), windows)
     # ledger footage folders no clip names any more
     lp = os.path.join(project, cfg.get('ledger') or (ctx.get('qa') or {}).get('ledger') or 'media.jsonl')
     if os.path.exists(lp):
@@ -551,7 +666,7 @@ def collect_sources(ctx, L):
                 d = os.path.join(project, r['path'])
                 nm = r['path'].rstrip('/').split('/')[-1]
                 if os.path.isdir(d) and nm not in set(c['name'] for c in clips):
-                    files = sorted(glob.glob(os.path.join(d, '*.jpg')))
+                    files = sorted(glob.glob(os.path.join(glob.escape(d), '*.jpg')))
                     for i in _seq_indices(len(files), int(L['seq_stride']), int(L['seq_max_frames'])):
                         add(files[i - 1], nm, 'ledger', 'frame', i, 1.0, [0, 0, L['src_size'][0], L['src_size'][1]], [], _windows_for(nm, timeline))
     # rasters the scene loads
@@ -638,8 +753,9 @@ def scan_sources(sources, L, backend, denylist, project=None, cache_path=None, a
         except ValueError:
             cache = {}
     stats = {'frames': 0, 'ocr_frames': 0, 'ocr_ms': 0.0, 'reused': 0, 'cached': 0, 'skipped_budget': 0, 'avatar_skipped': False,
-             'switched': None, 'backend': backend}
+             'switched': None, 'backend': backend, 'film_passes': 0, 'film_unread': 0, 'credit_lines': 0}
     hits, last = [], {}
+    film_t0 = None                                  # when the first frame of the film cadence went to the engine
     band_frac = float(L['avatar']['band'])
     src_w, src_h = L['src_size']
     for s in sources:
@@ -671,15 +787,21 @@ def scan_sources(sources, L, backend, denylist, project=None, cache_path=None, a
             lines = last[key][1]; stats['reused'] += 1
         else:
             ck = '%s|%s|%s|%d' % (_sha1(s['path']), backend.name, backend.version, int(L['ocr_width']))
+            cadence = bool(s.get('cadence'))        # a frame of the film cadence (leak.film_every): outside the frame budget
             if ck in cache:
                 lines = cache[ck]; stats['cached'] += 1
-            elif stats['ocr_frames'] >= int(L['max_ocr_frames']):
+            elif cadence and film_t0 is not None and 0 < float(L.get('film_budget_s') or 0) < time.perf_counter() - film_t0:
+                stats['film_unread'] += 1; continue                    # a slow engine: the cadence stops after its time budget and says so
+            elif not cadence and stats['ocr_frames'] - stats['film_passes'] >= int(L['max_ocr_frames']):
                 stats['skipped_budget'] += 1; continue
             else:
+                if cadence and film_t0 is None:
+                    film_t0 = time.perf_counter()
                 t = time.perf_counter()
                 lines = ocr_image(backend, im, int(L['ocr_width']))
                 ms = (time.perf_counter() - t) * 1000
                 stats['ocr_ms'] += ms; stats['ocr_frames'] += 1
+                stats['film_passes'] += 1 if cadence else 0
                 cache[ck] = lines
                 # a slow first pass on `auto` hands the remaining frames to the OS engine when it imports
                 if stats['ocr_frames'] == 1 and L.get('backend') in (None, 'auto') and backend.name == 'rapidocr' and ms > float(L['slow_ms']):
@@ -690,6 +812,12 @@ def scan_sources(sources, L, backend, denylist, project=None, cache_path=None, a
                     except Exception:
                         pass
             last[key] = (g, lines)
+        own = L.get('_own_line') if s.get('cadence') else None
+        if own:                                     # a frame of the film cadence: the credit line of the end screen is the plugin's own
+            t_film = s['windows'][0][0] if s.get('windows') else 0.0
+            kept = [ln for ln in lines if not own(t_film, ln, im.size)]
+            stats['credit_lines'] += 1 if len(kept) < len(lines) else 0
+            lines = kept
         for seed in (initials_seed(lines, im.width, rows, blobs, L['avatar'].get('right_of', 0.70)) if rows[1] > rows[0] else []):
             hits.append({'src': s['src'], 'clip': s['clip'], 'kind': 'avatar', 'text': 'initials', 'box': seed['box'], 'conf': seed['conf'], '_s': s})
         for ln in lines:
@@ -716,7 +844,7 @@ def authored_deny_hits(ctx, denylist, allow=None):
     project = ctx['project']
     files = [os.path.join(project, (ctx.get('cfg') or {}).get('clips', 'clips.json')), ctx.get('shots_js'), ctx.get('scene_html'),
              os.path.join(project, (ctx.get('cfg') or {}).get('ledger') or 'media.jsonl')]
-    files += sorted(glob.glob(os.path.join(project, (ctx.get('cfg') or {}).get('broll', 'broll'), '*', 'meta.json')))
+    files += sorted(glob.glob(os.path.join(glob.escape(os.path.join(project, (ctx.get('cfg') or {}).get('broll', 'broll'))), '*', 'meta.json')))
     files += [os.path.join(project, a) for a in (ctx.get('qa') or {}).get('authored', [])]
     hits, seen = [], set()
     for f in files:
@@ -771,25 +899,49 @@ def finalize(hits, L):
     return uniq
 
 
+def backend_choice(ctx, backend_pref=None):
+    """The engine preference of a run (v5.3): what the caller asked for, else qa.json leak.backend, else `fast` on a
+    film whose film.json carries `product_camera` (every film scaffolded on v5.3), else `auto` as before."""
+    if backend_pref:
+        return backend_pref
+    own = ((ctx.get('qa') or {}).get('leak') or {}).get('backend')
+    if own:
+        return own
+    return 'fast' if 'product_camera' in (ctx.get('cfg') or {}) else DEFAULTS['backend']
+
+
 def run_scan(ctx, backend_pref=None, deny_file=None, out_path=None, no_cache=False, verbose=False):
     """Everything the gate does, returned as the leaks.json dict plus (backend_note, stats)."""
     project = ctx['project']
     L = _cfg(ctx.get('qa'))
-    if backend_pref:
-        L['backend'] = backend_pref
+    L['backend'] = backend_choice(ctx, backend_pref)
     denylist = load_denylist(project, ctx.get('qa'), deny_file)
     allow = [re.compile(p, re.I) for p in (L.get('allow_patterns') or [])]
     sources = collect_sources(ctx, L)
-    if int(L.get('film_frames') or 0) > 0 and ctx.get('film') and os.path.exists(ctx['film']):
-        sources += film_sources(ctx, L)
+    every = _film_every(L)
+    film_missing = False
+    if int(L.get('film_frames') or 0) > 0 or every > 0:
+        if ctx.get('film') and os.path.exists(ctx['film']):
+            sources += film_sources(ctx, L)
+        else:
+            film_missing = every > 0                 # the cadence was asked for and there is no film to read
     backend, note = (None, 'ocr disabled') if L['backend'] == 'none' else pick_backend(L['backend'], float(L['text_score']))
     cache_path = None if no_cache else os.path.join(project, L['cache'])
+    if any(s.get('cadence') for s in sources):       # the cadence reads the end screen: its credit line is not a leak (credit_line)
+        L['_own_line'] = own_line(ctx, float(ctx.get('dur') or 0) or _film_dur(ctx['film']))
     hits, stats = scan_sources(sources, L, backend, denylist, project, cache_path, allow)
     backend = stats.get('backend') or backend
     if stats.get('switched'):
         note = (note + '; ' if note else '') + 'switched: ' + stats['switched']
     hits = judge(hits, L) + authored_deny_hits(ctx, denylist, allow)
     hits = finalize(hits, L)
+    hit_srcs = set(h['src'] for h in hits)
+    for s in sources:                                # a cadence frame with no hit has done its job: do not leave the film on disk as stills
+        if s.get('cadence') and s['src'] not in hit_srcs:
+            try:
+                os.remove(s['path'])
+            except OSError:
+                pass
     failing = [h for h in hits if h['fails']]
     doc = {'version': VERSION, 'backend': {'name': backend.name if backend else None, 'version': backend.version if backend else None,
                                            'note': note or None},
@@ -798,7 +950,8 @@ def run_scan(ctx, backend_pref=None, deny_file=None, out_path=None, no_cache=Fal
            'hits': hits,
            'summary': {'hits': len(hits), 'failing': len(failing), 'by_kind': {k: sum(1 for h in failing if h['kind'] == k) for k in sorted(set(h['kind'] for h in failing))},
                        'avatar_detector': 'skipped (scipy missing)' if stats['avatar_skipped'] else 'ran',
-                       'ocr_budget_skipped': stats['skipped_budget']}}
+                       'ocr_budget_skipped': stats['skipped_budget'],
+                       'coverage': coverage(sources, stats, every, film_missing)}}
     if out_path:
         os.makedirs(os.path.dirname(os.path.abspath(out_path)) or '.', exist_ok=True)
         with open(out_path, 'w', encoding='utf-8') as f:
@@ -807,9 +960,35 @@ def run_scan(ctx, backend_pref=None, deny_file=None, out_path=None, no_cache=Fal
     return doc, note, stats
 
 
+def _film_every(L):
+    """leak.film_every in seconds; 0 when it is absent, not a number or not above zero."""
+    v = L.get('film_every')
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else 0.0
+
+
+def film_times(dur, every):
+    """The times of the film cadence: one every `every` seconds, the first at 1.0 s (at half a step when the step is
+    under 2 s), none in the last 0.05 s. A film shorter than the first time is read once, in its middle."""
+    if not (dur > 0 and every > 0):
+        return []
+    t0 = min(1.0, every / 2.0)
+    ts = [round(t0 + i * every, 3) for i in range(int(max(0.0, dur - 0.05 - t0) / every) + 1) if t0 + i * every < dur - 0.05]
+    return ts or [round(dur / 2.0, 3)]
+
+
+def _film_dur(film):
+    r = subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', film], capture_output=True, text=True)
+    try:
+        return float((r.stdout or '').strip().splitlines()[0])
+    except (IndexError, ValueError):
+        return 0.0
+
+
 def film_sources(ctx, L):
-    """`film_frames` evenly spaced frames of the finished MP4, written to out/leak_frames/ (frame px)."""
-    n, film, project = int(L['film_frames']), ctx['film'], ctx['project']
+    """Frames of the finished MP4, written to out/leak_frames/ (frame px): `film_frames` evenly spaced ones, and
+    (v5.3) one every `film_every` seconds (film_times). The cadence frames are JPEG, carry `cadence: True` (they are
+    read outside the frame budget) and are removed after the scan unless they hold a hit."""
+    n, film, project = int(L.get('film_frames') or 0), ctx['film'], ctx['project']
     dur = float(ctx.get('dur') or 0)
     d = os.path.join(project, 'out', 'leak_frames')
     os.makedirs(d, exist_ok=True)
@@ -821,7 +1000,113 @@ def film_sources(ctx, L):
         if os.path.exists(p):
             out.append({'src': _rel(p, project), 'path': p, 'clip': None, 'kind': 'film', 'coord': 'frame', 'frame': k + 1, 'scale': 1.0,
                         'src_rect': None, 'masks': [], 'windows': [[round(t, 3), round(t, 3)]], 'on_screen': True})
+    every = _film_every(L)
+    if every > 0:
+        for old in glob.glob(os.path.join(glob.escape(d), 'every_*.jpg')):            # frames of an earlier, longer film
+            try:
+                os.remove(old)
+            except OSError:
+                pass
+        for k, t in enumerate(film_times(dur or _film_dur(film), every)):
+            p = os.path.join(d, 'every_%04d.jpg' % (k + 1))
+            subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-ss', '%.3f' % t, '-i', film, '-frames:v', '1', '-q:v', '2', p], capture_output=True)
+            if os.path.exists(p):
+                out.append({'src': _rel(p, project), 'path': p, 'clip': None, 'kind': 'film', 'coord': 'frame', 'frame': k + 1, 'scale': 1.0,
+                            'src_rect': None, 'masks': [], 'windows': [[round(t, 3), round(t, 3)]], 'on_screen': True, 'cadence': True})
     return out
+
+
+def coverage(sources, stats, every=0.0, film_missing=False):
+    """What was read out of what exists (v5.3), for leaks.json and the `leak ocr` detail:
+    {extracted_frames, sampled, not_read, film_frames, film_not_read, film_every, film_missing, credit_line_frames}.
+    `extracted_frames` counts every frame file of the scanned clips; `sampled` the footage frames this run picked;
+    `not_read` those the frame budget left out; `film_frames` the frames taken from the finished film;
+    `credit_line_frames` the cadence frames on which the credit line of the end screen was left out."""
+    dirs, total = set(), 0
+    for s in sources:
+        if s['kind'] in ('seq', 'ledger'):
+            d = os.path.dirname(s['path'])
+            if d not in dirs:
+                dirs.add(d)
+                total += len(glob.glob(os.path.join(glob.escape(d), 'f_*.jpg' if s['kind'] == 'seq' else '*.jpg')))
+        elif s['kind'] != 'film':
+            total += 1
+    return {'extracted_frames': total, 'sampled': sum(1 for s in sources if s['kind'] != 'film'), 'not_read': stats['skipped_budget'],
+            'film_frames': sum(1 for s in sources if s['kind'] == 'film'), 'film_not_read': stats.get('film_unread', 0),
+            'film_every': every, 'film_missing': bool(film_missing), 'credit_line_frames': stats.get('credit_lines', 0)}
+
+
+# ----------------------------------------------------------------------------------------------- the credit line
+# The build stamps one line on the end screen (credit.py: its text, its place, the last seconds of the film). It
+# names the plugin and its creator. A reader of the FINISHED film (the cadence below, gates/name_scan_gate.py,
+# tools/release_check.py) meets that line on every film, so a creator who lists his own name as never on screen,
+# because the recordings show it, would fail on the plugin's signature. These helpers recognise the line.
+_CREDIT = {}
+
+
+def _credit_module(project):
+    """credit.py as the build uses it: the project's copy, else the one beside the film folder. None when there is none."""
+    for d in (project, os.path.dirname(HERE), os.path.dirname(os.path.dirname(HERE))):
+        p = os.path.join(os.path.abspath(d or '.'), 'credit.py')
+        if p in _CREDIT:
+            return _CREDIT[p]
+        if os.path.exists(p):
+            try:
+                import importlib.util
+                spec = importlib.util.spec_from_file_location('_leak_gate_credit', p)
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+            except Exception:                                         # a copy that does not load is no credit to leave out
+                mod = None
+            _CREDIT[p] = mod
+            return mod
+    return None
+
+
+def credit_line(ctx, dur):
+    """{'t0', 'letters', 'box'} of the credit line of the end screen, or None when the film carries none (film.json
+    "creator_credit": false), when credit.py is not found, or when the film has no length. `t0` is the film second
+    the line starts to show (credit.py stamp(): the last CREDIT_SECS seconds, fewer on a very short film), `box(w, h)`
+    gives its place on a frame of that size, `letters` its letters and digits in lower case."""
+    if (ctx.get('cfg') or {}).get('creator_credit', True) is False or not (dur and dur > 0):
+        return None
+    CR = _credit_module(ctx.get('project') or '.')
+    try:
+        text, secs, box = str(CR.CREDIT_TEXT), float(CR.CREDIT_SECS), CR.box
+    except Exception:                                                 # no credit.py, or one without these names
+        return None
+    letters = _norm_map(text)[0]
+    if len(letters) < 6 or not callable(box) or not secs > 0:
+        return None
+    return {'t0': dur - min(secs, max(1.5, dur * 0.5)) - 0.05, 'letters': letters, 'box': box}
+
+
+def on_credit(line, cred, size):
+    """True when a recognised line {text, box} is the credit line or a part of it: it lies inside the credit's place
+    on a frame of `size` (width, height), and its letters are in the credit's letters with at most one wrong in six.
+    The same words anywhere else on the frame are not the credit."""
+    try:
+        bx, by, bw, bh = [int(v) for v in cred['box'](int(size[0]), int(size[1]))[:4]]
+        x, y, w, h = [int(v) for v in line['box'][:4]]
+    except Exception:
+        return False
+    pad = max(6, bh // 4)
+    if not (x >= bx - pad and y >= by - pad and x + w <= bx + bw + pad and y + h <= by + bh + pad):
+        return False
+    got = _norm_map(str(line.get('text') or ''))[0]
+    if len(got) < 4:
+        return False
+    d, _j = fuzzy_find(got, cred['letters'], max(1, len(got) // 6))
+    return d is not None
+
+
+def own_line(ctx, dur):
+    """None, or a function (t, line, size) -> bool: is this recognised line of the frame at film second `t` the credit
+    line of the end screen? `ctx` needs `cfg` (film.json) and `project`; `dur` is the length of the film in seconds."""
+    cred = credit_line(ctx, dur)
+    if cred is None:
+        return None
+    return lambda t, line, size: t >= cred['t0'] and on_credit(line, cred, size)
 
 
 def describe(doc, stats):
@@ -836,6 +1121,18 @@ def describe(doc, stats):
             ocr += ' \u00b7 ' + stats['switched']
         if stats['skipped_budget']:
             ocr += ' \u00b7 WARN budget: %d frames not read (raise leak.max_ocr_frames)' % stats['skipped_budget']
+        cov = doc['summary'].get('coverage') or {}
+        read = cov.get('sampled', 0) - cov.get('not_read', 0)
+        if cov.get('extracted_frames', 0) > read:                        # say what the numbers above leave out
+            ocr += ' \u00b7 read %d of %d extracted frames%s' % (read, cov['extracted_frames'], ' (a seq is sampled)' if cov['extracted_frames'] > cov.get('sampled', 0) else '')
+        if cov.get('film_every'):
+            if cov.get('film_missing'):
+                ocr += ' \u00b7 WARN finished film not found: leak.film_every read nothing'
+            else:
+                ocr += ' \u00b7 finished film: %d frames, one every %g s%s' % (cov['film_frames'] - cov['film_not_read'], cov['film_every'],
+                                                                              ' (the credit line of the end screen is not read as a leak)' if cov.get('credit_line_frames') else '')
+                if cov.get('film_not_read'):
+                    ocr += ' \u00b7 WARN %d film frames not read (leak.film_budget_s spent; use the fast engine)' % cov['film_not_read']
     fails = [h for h in doc['hits'] if h['fails']]
     if fails:
         ex = '; '.join('%s %s%s %s' % (h['kind'], h['src'], ('@%s' % h['box']) if h.get('box') else (':%d' % h.get('line', 0)), h.get('text') or '') for h in fails[:3])
@@ -874,7 +1171,7 @@ def _font(px):
 
 
 FIX = {   # planted leaks of the fictional Acme fixture (1280x720 source frame)
-    'url': 'https://console.acme-corp.test/app?wsid=0bbd4f87-7b79-478b-8078-a9b77a1b26a5&id_token=eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJqYW5lIn0.c2lnbmF0dXJl',
+    'url': 'https://console.acme-corp.test/app?wsid=00000000-0000-4000-8000-000000000000&id_token=eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJqYW5lIn0.c2lnbmF0dXJl',
     'email': 'jane.doe@acme-corp.test',
     'ocid': 'ocid1.tenancy.oc1..aaaaaaaab3k7q2m9x4p1acmefakeidentifierz',
     'ipv4': '10.42.7.19',
@@ -991,6 +1288,7 @@ def selftest(no_ocr=False):
         assert {'url', 'uuid', 'jwt', 'email', 'ocid', 'ipv4', 'phone', 'bearer'} <= kinds, kinds
         assert ('deny', 4, 10, 'G1obex') in scan_text('the G1obex partner', ['Globex']), scan_text('the G1obex partner', ['Globex'])
         assert not [h for h in scan_text('Revenue 1,234.56 in Q3 2026 up 12.5 % at 10:30', [])], 'plain numbers must not hit'
+        _selftest_denylist(td)
         # avatar on the fixture frame, no OCR
         blobs = avatar_blobs(draw_fixture_frame(), (0, 144), 1280 / 1920.0)
         assert blobs and _cover(FIX['avatar'], blobs[0]['box']) > 0.8, blobs
@@ -1010,15 +1308,23 @@ def selftest(no_ocr=False):
         b, note = pick_backend('nonexistent')
         assert b is None and 'unavailable' in note, note
         print('  no-OCR path: %d avatar hits, %d denylist hits in authored text, unused clip excused' % (len(av), sum(1 for h in doc0['hits'] if h['kind'] == 'deny')))
+        # a project folder named with square brackets and a space reads the same frames: [ and ] are characters of the path
+        ctx_br = dict(build_fixture(os.path.join(td, 'Acme [cut 2] film')), qa=ctx_no['qa'])
+        doc_br, _, _ = run_scan(ctx_br, out_path=os.path.join(td, 'leaks_brackets.json'), no_cache=True)
+        assert [s['src'] for s in doc_br['sources']] == [s['src'] for s in doc0['sources']] and doc_br['frames'] == doc0['frames'], \
+            'a project folder named with square brackets reads %d of %d sources' % (len(doc_br['sources']), len(doc0['sources']))
+        print('  a project folder named with square brackets reads the same %d sources' % len(doc_br['sources']))
+        film = _selftest_v53(td, ctx_no, doc0)
         if no_ocr:
-            print('leak_gate selftest OK (--no-ocr): detectors / fuzzy denylist / avatar / gate rows')
+            print('leak_gate selftest OK (--no-ocr): detectors / fuzzy denylist / avatar / gate rows / frame-ranged masks / film cadence')
             return 0
         backend, note = pick_backend('auto', fastest=True)          # the selftest budget is 60 s: fastest engine first
         if backend is None:
             print('  WARN ' + note)
-            print('leak_gate selftest OK (no OCR backend on this machine): detectors / fuzzy denylist / avatar / gate rows')
+            print('leak_gate selftest OK (no OCR backend on this machine): detectors / fuzzy denylist / avatar / gate rows / frame-ranged masks / film cadence')
             return 0
         ctx['qa']['leak']['backend'] = backend.name
+        _selftest_v53_ocr(td, ctx, backend, film)
         # 2 — with OCR: every planted leak found, the applied blur on the seq holds, declared mask semantics
         doc1, note1, st1 = run_scan(ctx, out_path=os.path.join(td, 'leaks.json'))        # cache builds in out/ (fresh temp project)
         found = {}
@@ -1051,10 +1357,188 @@ def selftest(no_ocr=False):
         print('  OCR path: %s %s, %d sources, %d OCR passes (%d reused), %.0f ms/frame; found %s' % (
             backend.name, backend.version, doc1['frames'], st1['ocr_frames'], st1['reused'], per, ', '.join(sorted(found))))
         print('leak_gate selftest OK: detectors / fuzzy denylist / avatar / no-OCR path / planted leaks / applied blur holds / '
-              'declared-not-applied fails / deterministic / redacted  (%.1f s)' % (time.perf_counter() - t_all))
+              'declared-not-applied fails / deterministic / redacted / frame-ranged masks / film cadence / fast engine / line reads  (%.1f s)'
+              % (time.perf_counter() - t_all))
         return 0
     finally:
         shutil.rmtree(td, ignore_errors=True)
+
+
+def _selftest_denylist(td):
+    """The never-on-screen list of a brief: a comment that wraps over lines is not a term, an opener that is never closed
+    keeps the terms after it, and a brief whose comments each close on their own line reads as it did on 5.2.6."""
+    d = os.path.join(td, 'denylist')
+    os.makedirs(d)
+
+    def listed(*lines):
+        open(os.path.join(d, 'BRIEF.md'), 'w', encoding='utf-8').write('\n'.join(lines) + '\n')
+        return load_denylist(d, {})
+    # a comment that wraps over two lines, on its own lines (after a comment on one line) and behind a term: the listed terms and nothing else
+    got = listed('## Intent', 'A fixture.', '', '## Never on screen', '<!-- one term per line -->', '<!-- names the recording may show:', '     none yet -->',
+                 '- Globex <!-- the partner', '     of record -->', '* Initech', '', '## Bans', '- plain English')
+    assert got == ['Globex', 'Initech'], ('a comment that wraps over two lines is not a term', got)
+    got = listed('## Never on screen', '<!-- an older list:', '- Globex', '-->', '- Initech')
+    assert got == ['Initech'], ('a line inside a comment that wraps is not a term, as inside a comment on one line', got)
+    got = listed('## Never on screen', '- Globex <!-- a', '     b --> - Initech')
+    assert got == ['Globex', 'Initech'], ('what stands before a wrapped comment and what stands after it stay two lines', got)
+    # an opener that is never closed takes nothing with it: the terms after it stay, also when a later comment closes
+    got = listed('## Never on screen', '<!-- to do', '- Globex', '- Initech')
+    assert got == ['<!-- to do', 'Globex', 'Initech'], ('a stray opener with no closer keeps the terms after it', got)
+    got = listed('## Never on screen', '<!-- customers', '- Globex', '<!-- colleagues -->', '- Initech')
+    assert got == ['<!-- customers', 'Globex', 'Initech'], ('a stray opener does not run on to the closer of a later comment', got)
+    got = listed('## Intent', 'A fixture. <!-- to do', '', '## Never on screen', '<!-- one term per line -->', '- Globex', '- Initech')
+    assert got == ['Globex', 'Initech'], ('a stray opener above the section does not swallow it', got)
+    # <!---> and <!--> are closed at once: neither opens a comment that wraps, so the lines after them read as on 5.2.6
+    got = listed('## Never on screen', '<!--->', '- Globex', '- Initech -->')
+    assert got == ['<!--->', 'Globex', 'Initech -->'], ('an opener that is closed at once does not run on to a later closer', got)
+    got = listed('## Never on screen', '<!-- customers', '<!-->', '- Globex', '-->')
+    assert got == ['-->', '<!-- customers', '<!-->', 'Globex'], ('nor does the short form <!-->, also after an opener that is never closed', got)
+    got = listed('## Never on screen', '- Globex <!-- a <!--->', '- Initech', '--> Acme Sea')
+    assert got == ['--> Acme Sea', 'Globex', 'Initech'], ('a comment on one line that ends in <!---> stays a comment on one line', got)
+    # briefs as 5.2.6 knew them: one with no such section, one whose comments each close on their own line
+    got = listed('---', 'name: film', '---', '', '## Intent', 'A fixture.', '', '## Must-haves', '- the Monday report', '', '## Bans', '- plain English', '', '## Notes', '- none')
+    assert got == [], ('a brief with no such section lists nothing', got)
+    got = listed('## Never on screen', '<!-- one term per line -->', '- Globex', '<!-- - Acme Rail -->', 'Initech <!-- a --> Ltd <!-- b -->', '#### not a term', '- X',
+                 '### Never on screen (partners)', '* Acme Sea', '## Notes', '- not a term')
+    assert got == ['Acme Sea', 'Globex', 'Initech  Ltd'], ('a brief whose comments close on their own line reads as on 5.2.6', got)
+    print('  never-on-screen list: a comment that wraps over lines is not a term, a stray opener keeps the terms after it, a 5.2.6 brief reads as before')
+
+
+def _selftest_film(path, frames, size=(1280, 720), fps=10):
+    """a small MP4 from PIL frames (each shown once); False when ffmpeg is not there."""
+    try:
+        p = subprocess.Popen(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', '%dx%d' % size, '-r', str(fps),
+                              '-i', '-', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '14', '-pix_fmt', 'yuv420p', path], stdin=subprocess.PIPE)
+    except OSError:
+        return False
+    for im in frames:
+        p.stdin.write(im.convert('RGB').tobytes())
+    p.stdin.close()
+    return p.wait() == 0 and os.path.exists(path)
+
+
+def _selftest_v53(td, ctx_no, doc0):
+    """v5.3 behaviour that needs no text engine: frame-ranged masks, the film cadence, the numbers the gate reports.
+    Returns the path of the fixture film (None without ffmpeg)."""
+    # frame-ranged blur entries: on their frames only, moved by their offsets; plain entries as before
+    fx = [{'blur': [10, 20, 30, 40, 8]}, {'blur': [100, 200, 30, 40, 8], 'frames': [5, 9], 'move': [[0, 0], [0, -6], [2, -12]]}, {'fill': [0, 0, 5, 5, '#fff']}]
+    assert fix_boxes(fx) == [[10, 20, 30, 40], [100, 200, 30, 40]], 'a picture with no frame number takes every blur at its own place'
+    assert fix_boxes(fx, 4) == [[10, 20, 30, 40]] and fix_boxes(fx, 10) == [[10, 20, 30, 40]], 'outside its range a ranged blur is not a mask'
+    assert fix_boxes(fx, 5)[1] == [100, 200, 30, 40] and fix_boxes(fx, 6)[1] == [100, 194, 30, 40] and fix_boxes(fx, 7)[1] == [102, 188, 30, 40]
+    assert fix_boxes(fx, 9)[1] == [102, 188, 30, 40], 'the last offset holds to the end of the range'
+    assert fix_boxes([{'blur': [1, 2, 3, 4]}], 7) == [[1, 2, 3, 4]] and fix_boxes(None, 1) == [] and fix_boxes([{'word': {}}], 1) == []
+    assert _frame_no(os.path.join('broll', 'send', 'f_1000.jpg'), 101) == 1000 and _frame_no('f_007.jpg', 1) == 7 and _frame_no('page.jpg', 3) == 3, 'a ranged blur is looked up by the number in the file name'
+    # the credit line of the end screen: recognised by its text, its place and its last seconds (a fixture credit.py)
+    cp = os.path.join(td, 'credit_fixture')
+    os.makedirs(cp)
+    open(os.path.join(cp, 'credit.py'), 'w', encoding='utf-8').write('CREDIT_TEXT = "Made with the Acme Film Kit"\nCREDIT_SECS = 4.0\n\n\ndef box(w, h):\n    return (700, 990, 520, 40)\n')
+    cred, line = credit_line({'project': cp, 'cfg': {}}, 60.0), {'text': 'Made with the Acme Film Kit', 'box': [712, 1000, 480, 22]}
+    assert cred and abs(cred['t0'] - 55.95) < 1e-6 and cred['letters'] == 'madewiththeacmefilmkit', cred
+    assert on_credit(line, cred, (1920, 1080)) and on_credit(dict(line, text='the Acme Fi1m Kit'), cred, (1920, 1080)), 'the line, and a part of it with one letter misread'
+    assert not on_credit(dict(line, box=[712, 500, 480, 22]), cred, (1920, 1080)), 'the same words elsewhere on the frame are not the credit'
+    assert not on_credit(dict(line, text='Acme Film Kit orders for the west region'), cred, (1920, 1080)), 'other words at the place of the credit are not the credit'
+    mine = own_line({'project': cp, 'cfg': {}}, 60.0)
+    assert mine(57.0, line, (1920, 1080)) and not mine(30.0, line, (1920, 1080)), 'only in the last seconds of the film'
+    assert credit_line({'project': cp, 'cfg': {'creator_credit': False}}, 60.0) is None and own_line({'project': cp, 'cfg': {}}, 0) is None
+    assert abs(credit_line({'project': cp, 'cfg': {}}, 2.4)['t0'] - 0.85) < 1e-6, 'a very short film carries the line for 1.5 s'
+    # which engine a run prefers: unchanged without the new key, the fast one first on a v5.3 film
+    v53 = {'cfg': {'product_camera': 'locked'}}
+    assert backend_choice({}) == 'auto' and backend_choice({'cfg': {'name': 'film'}, 'qa': {'leak': {}}}) == 'auto', 'a project with no new key keeps auto'
+    assert backend_choice(v53) == 'fast' and backend_choice(dict(v53, qa={'leak': {'backend': 'auto'}})) == 'auto'
+    assert backend_choice(dict(v53, qa={'leak': {'backend': 'rapidocr'}})) == 'rapidocr' and backend_choice(v53, 'winocr') == 'winocr' and backend_choice({}, 'fast') == 'fast'
+    # the numbers: what was read out of what exists (q 1 + nb page 1 + 2 chrome + send 16 + spare 1 = 21 files, 7 sampled)
+    cov = doc0['summary']['coverage']
+    assert cov['extracted_frames'] == 21 and cov['sampled'] == 7 and cov['film_frames'] == 0 and cov['film_every'] == 0, cov
+    assert not os.path.isdir(os.path.join(td, 'out', 'leak_frames')), 'without film_frames or film_every the film is not opened'
+    # the cadence
+    assert film_times(10.0, 3.5) == [1.0, 4.5, 8.0] and film_times(2.4, 1.0) == [0.5, 1.5] and film_times(0.6, 3.5) == [0.3] and film_times(0, 3.5) == []
+    assert _film_every({'film_every': 3.5}) == 3.5 and _film_every({'film_every': '3'}) == 0 and _film_every({'film_every': -1}) == 0 and _film_every({'film_every': True}) == 0
+    # a ranged blur over the avatar of the seq, on frames 1..8: frame 1 is masked, frame 16 is not (before v5.3 both were)
+    cp = os.path.join(td, 'clips.json')
+    keep = open(cp, encoding='utf-8').read()
+    cj = json.loads(keep)
+    send = [c for c in cj if c['name'] == 'send'][0]
+    ax, ay, aw, ah = FIX['avatar']
+    send['fix'] = send['fix'] + [{'blur': [ax - 4, ay - 4, aw + 8, ah + 8, 10], 'frames': [1, 8]}]
+    json.dump(cj, open(cp, 'w', encoding='utf-8'))
+    doc, _, _ = run_scan(ctx_no, no_cache=True)
+    av = {h['frame']: h for h in doc['hits'] if h['kind'] == 'avatar' and h['clip'] == 'send'}
+    assert av[1]['masked'] and not av[1]['fails'] and not av[16]['masked'] and av[16]['fails'], av
+    send['fix'][-1].pop('frames')                                    # the same box as a plain entry: a mask on every frame
+    json.dump(cj, open(cp, 'w', encoding='utf-8'))
+    doc, _, _ = run_scan(ctx_no, no_cache=True)
+    assert all(h['masked'] and not h['fails'] for h in doc['hits'] if h['kind'] == 'avatar' and h['clip'] == 'send'), 'a plain blur is a mask on every frame'
+    open(cp, 'w', encoding='utf-8').write(keep)
+    # the film cadence, no engine: the avatar detector still reads the film frames; frames without a hit are removed
+    film = os.path.join(td, 'out', 'film.mp4')
+    held = [draw_fixture_frame(pointer=(700 + 32 * k, 500)) for k in range(3)]       # three pointer positions, 0.8 s each
+    if not _selftest_film(film, [held[k // 8] for k in range(24)]):
+        print('  WARN ffmpeg not found: the film cadence was not exercised')
+        return None
+    cx = dict(ctx_no, film=film, dur=2.4)
+    cx['qa'] = {'leak': dict(ctx_no['qa']['leak'], film_every=1.0)}
+    doc, _, st = run_scan(cx, no_cache=True)
+    cov = doc['summary']['coverage']
+    got = sorted(h['src'] for h in doc['hits'] if h['kind'] == 'avatar' and h['src'].startswith('out/leak_frames/'))
+    assert cov['film_frames'] == 2 and cov['film_every'] == 1.0 and got == ['out/leak_frames/every_0001.jpg', 'out/leak_frames/every_0002.jpg'], (cov, got)
+    assert all(h['fails'] and h['t0'] in (0.5, 1.5) for h in doc['hits'] if h['src'].startswith('out/leak_frames/')), 'a hit on a film frame fails and carries its film time'
+    assert all(os.path.exists(os.path.join(td, s)) for s in got), 'a film frame with a hit is kept as evidence'
+    blank = os.path.join(td, 'out', 'blank.mp4')
+    _selftest_film(blank, [Image.new('RGB', (1280, 720), (240, 240, 240))] * 24)
+    doc, _, _ = run_scan(dict(cx, film=blank), no_cache=True)
+    assert doc['summary']['coverage']['film_frames'] == 2 and not [h for h in doc['hits'] if h['src'].startswith('out/leak_frames/')]
+    assert not os.listdir(os.path.join(td, 'out', 'leak_frames')), 'film frames without a hit are removed after the scan'
+    cy = dict(cx, film=os.path.join(td, 'out', 'missing.mp4'))
+    doc, _, _ = run_scan(cy, no_cache=True)
+    assert doc['summary']['coverage']['film_missing'] and doc['summary']['coverage']['film_frames'] == 0
+    print('  v5.3, no engine: frame-ranged masks, coverage 7 of 21 frames, film cadence (2 frames of a 2.4 s film, kept only when they hold a hit)')
+    return film
+
+
+def _selftest_v53_ocr(td, ctx, backend, film):
+    """v5.3 behaviour with a text engine: the fast preference, line reads, the cadence outside the frame budget."""
+    fast, _ = pick_backend('fast')
+    assert fast is not None and fast.name == backend.name, 'backend "fast" is the engine the selftests pick'
+    # one line, read from its own crop (and from a narrower crop of it)
+    x, y, w, h = fixture_row_box('deny')
+    frame = draw_fixture_frame(pointer=None)
+    for variant in (0, 1):
+        assert 'globex' in read_line(backend, frame.crop((x, y, x + w, y + h)), variant).lower().replace(' ', ''), 'read_line variant %d' % variant
+    assert 'globex' not in read_line(backend, frame.crop((x + w // 2, y, x + w, y + h))).lower().replace(' ', ''), 'half a line does not read as the whole'
+
+    class _Plain(object):                                             # a backend with no line reader of its own goes through recognize()
+        name, version, upscale = 'plain', '0', 1
+
+        def recognize(self, im):
+            return [{'text': 'two', 'box': [50, 0, 10, 10]}, {'text': 'one', 'box': [5, 0, 10, 10]}, {'text': '%dx%d' % im.size, 'box': [90, 0, 10, 10]}]
+    assert read_line(_Plain(), Image.new('RGB', (40, 12), (255, 255, 255))) == 'one two 192x108' and read_line(_Plain(), Image.new('RGB', (40, 12)), 1) == 'one two 176x120'
+    assert read_line(None, frame) == '' and read_line(_Plain(), Image.new('RGB', (3, 12))) == ''
+    if not film:
+        return
+    cx = dict(ctx, film=film, dur=2.4)
+    cx['qa'] = {'leak': dict(ctx['qa']['leak'], film_every=1.0, max_ocr_frames=1)}
+    doc, _, st = run_scan(cx, no_cache=True)
+    assert st['film_passes'] == 2 and st['skipped_budget'] > 0 and st['film_unread'] == 0, st
+    assert any(h['kind'] == 'email' and h['src'].startswith('out/leak_frames/') and h['fails'] for h in doc['hits']), 'the film frames are read whatever the frame budget is'
+    _, ocr = describe(doc, st)
+    assert 'finished film: 2 frames, one every 1 s' in ocr and 'extracted frames (a seq is sampled)' in ocr, ocr
+    cx['qa'] = {'leak': dict(ctx['qa']['leak'], film_every=1.0, film_budget_s=0.001)}
+    doc, _, st = run_scan(cx, no_cache=True)
+    assert st['film_passes'] == 1 and st['film_unread'] == 1 and 'WARN 1 film frames not read' in describe(doc, st)[1], st
+    # the credit line on the cadence: a fixture credit.py makes the 'Partner' row of the film its credit line. The film is
+    # 2.4 s long, so the line counts for its last 1.5 s: the frame at 0.5 s still fails on the denylisted name, the one at 1.5 s does not
+    x, y, w, h = fixture_row_box('deny')
+    open(os.path.join(td, 'credit.py'), 'w', encoding='utf-8').write(
+        'CREDIT_TEXT = "Partner %s"\nCREDIT_SECS = 4.0\n\n\ndef box(w, h):\n    return (%d, %d, %d, %d)\n' % (FIX['deny'], 290, y - 8, 900, h + 16))
+    on_film = lambda d: sorted(h['src'] for h in d['hits'] if h['kind'] == 'deny' and h['src'].startswith('out/leak_frames/'))
+    cx['qa'] = {'leak': dict(ctx['qa']['leak'], film_every=1.0, max_ocr_frames=0)}      # the two film frames only: the footage was read above
+    doc, _, st = run_scan(cx, no_cache=True)
+    assert on_film(doc) == ['out/leak_frames/every_0001.jpg'] and st['credit_lines'] == 1 and doc['summary']['coverage']['credit_line_frames'] == 1, (on_film(doc), st['credit_lines'])
+    assert 'the credit line of the end screen is not read as a leak' in describe(doc, st)[1]
+    doc, _, st = run_scan(dict(cx, cfg=dict(cx.get('cfg') or {}, creator_credit=False)), no_cache=True)
+    assert on_film(doc) == ['out/leak_frames/every_0001.jpg', 'out/leak_frames/every_0002.jpg'] and st['credit_lines'] == 0, 'a film built without the credit has no line to leave out'
+    os.remove(os.path.join(td, 'credit.py'))
+    print('  v5.3, %s: backend "fast", read_line on a line and on half of it, film cadence outside the frame budget, time budget reported, credit line left out' % backend.name)
 
 
 # ----------------------------------------------------------------------------------------------- CLI
@@ -1119,11 +1603,16 @@ def main(argv):
     if not os.path.isdir(project):
         print('no such project dir: ' + project); return 2
     ctx = _ctx_from_project(project)
-    if '--seq-stride' in argv or '--max-frames' in argv or '--full-text' in argv:
+    if '--seq-stride' in argv or '--max-frames' in argv or '--full-text' in argv or '--film-every' in argv:
         ctx['qa'].setdefault('leak', {})
         if opt('--seq-stride'): ctx['qa']['leak']['seq_stride'] = int(opt('--seq-stride'))
         if opt('--max-frames'): ctx['qa']['leak']['max_ocr_frames'] = int(opt('--max-frames'))
         if '--full-text' in argv: ctx['qa']['leak']['full_text'] = True
+        if opt('--film-every'):
+            try:
+                ctx['qa']['leak']['film_every'] = float(opt('--film-every'))
+            except ValueError:
+                print('--film-every takes a number of seconds'); return 2
     out = opt('--out', os.path.join(project, _cfg(ctx['qa'])['out']))
     doc, note, stats = run_scan(ctx, backend_pref=backend, deny_file=deny, out_path=out, no_cache='--no-cache' in argv)
     leaks, ocr = describe(doc, stats)

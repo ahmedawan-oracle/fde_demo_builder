@@ -1,8 +1,11 @@
 # B-roll story scenes (v2)
 
+For a story film, use real footage where a camera could have filmed and a 3D scene where it could not:
+`real-footage-and-3d.md`. The stylised motion graphics below suit the pitch and showreel registers.
+
 Animated, word-synced HTML scenes — problem-statement openers, interstitials, finales —
-rendered by headless Chrome and cut against re-voiced screen recordings. This is the "wow"
-layer: the story an audience remembers before and after the product footage.
+rendered by headless Chrome and cut against re-voiced screen recordings. This is the story
+layer: what an audience remembers before and after the product footage.
 
 Everything here is driven by `scenes/broll_opener.example.html` (a working template) +
 `render_scene.js` + `shot.js` + `gen_vo_multivoice.py`. This file is the method.
@@ -34,6 +37,9 @@ Pitfalls (all learned the hard way):
 - **A missing word silently returns the phase start** → the element appears way too early.
   If an element shows up at a phase boundary, the lookup missed. Check spelling against
   `vo/<name>_words.json` — hyphenated phrases are ONE stripped token.
+- **The lookup compares ASCII letters and digits only**, as on 5.2.6. A word written in another
+  script is never found, so a scene whose narration is in another script places its cues by
+  time (`P.<phase>` plus seconds).
 - **Key the title/headline to the phase start**, not to a word spoken late in the phase —
   otherwise the stage sits empty while the narrator builds to the reveal.
 - **A layer's visibility window must end at the NEXT phase**, not at some later one, or it
@@ -43,8 +49,12 @@ Pitfalls (all learned the hard way):
 ## Structure of a scene
 
 1. **Layers**: one absolutely-positioned `.layer` per act, toggled `.on` by phase windows.
-   Elements animate with CSS transitions (translate/scale/opacity, `cubic-bezier` with a
-   slight overshoot for "pop") — `frame(t)` only toggles classes; CSS does the easing.
+   Elements animate with CSS transitions (translate/scale/opacity, `cubic-bezier`) —
+   `frame(t)` only toggles classes; CSS does the easing. Keep an overshoot for things that
+   read as physical objects (a chip that drops into a slot, a key that is pressed). Text and
+   panels decelerate into place and stay there (the v5.3 motion rules, `motion-doctrine.md`
+   Part 5). CSS transitions belong to this v2 flow only: in a film scene (`scripts/film`) the
+   lint refuses them.
 2. **Canvas** (behind the DOM): particles and drawn charts. Both redraw fully every frame
    from `t` — again, no state.
 3. **`#fadeb`**: a black overlay that fades in at the tail so segments concat cleanly.
@@ -65,13 +75,19 @@ template's `drawBG`). Variants proven to work:
 Keep particle counts modest (≤ 250 drawn things/frame) — headless Chrome records at 30 fps
 on one CPU; dropped frames show up as VO drift at the END of a scene.
 
-## Cameras over a real diagram (Ken Burns + spotlight)
+## Cameras over a real diagram (pan, zoom and spotlight)
 
 To animate over an existing architecture diagram (a frame extracted from the source video):
 
 - Put the full-res image in a `#world` div; the camera is a `translate(...) scale(...)` on
-  `#world` computed from keyframes `[phaseStart, cx, cy, zoom]`, eased over ~2 s, with a
-  slow drift while parked (`z *= 1+0.03*park`, tiny sin/cos on cx/cy) so holds feel alive.
+  `#world` computed from keyframes `[phaseStart, cx, cy, zoom]`, eased over ~2 s onto the
+  region the voice names. Parked, it holds still. (Earlier versions of this page added a slow
+  drift there, `z *= 1+0.03*park` with a small sin/cos on cx/cy. Under the v5.3 motion rules a
+  camera move needs a destination and a frame that has arrived stays put: when a park runs
+  long, give it the next region, the next spotlight step or a shorter beat.)
+- This is a camera over a diagram in a b-roll scene, which no camera policy reads. A recorded
+  product screen in a film is not moved this way: it goes on the footage lane, and on a locked
+  film it is shown whole and still (`product-camera.md`).
 - Clamp the camera so the viewport never leaves the image:
   `hw = 640/scale; cx = clamp(cx, hw, IW-hw)` (same for cy).
 - **Spotlight**: an absolutely-positioned div *inside* `#world` per region with

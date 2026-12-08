@@ -3,11 +3,15 @@
 
     python tools/captions_ass.py out/caption_groups.json [--out out/<film>.ass] [--srt out/<film>.srt] [--vtt out/<film>.vtt]
                                  [--overrides captions_overrides.json] [--translations captions_<lang>.json]
-                                 [--emit-translation-template captions_<lang>.json]
-                                 [--font "Segoe UI"] [--fonts-dir assets/fonts] [--burn] [--json]
+                                 [--emit-translation-template captions_<lang>.json [--language CODE] [--direction auto|ltr|rtl]]
+                                 [--font "Segoe UI"] [--fonts-dir assets/fonts] [--burn] [--json] [--all]
     python tools/captions_ass.py scenes/timing_<name>_data.js --config scenes/captions.json ...     # groups via node lib/captions.js
     python tools/captions_ass.py vo/<name>_words.json --config scenes/captions.json ...             # sibling <name>_phases.json
     python tools/captions_ass.py --selftest
+
+By default the groups of a dropped phase are left out, as the lane leaves them out; --all writes every group
+(tools/captions_srt.py takes the same flag). Give such a file another name than the film's own sidecars: the QA row
+`caption timing` holds the film's .srt to the groups the lane shows.
 
 WHY A SECOND CAPTION FORMAT. The burned-in lane (lib/captions.js) is pixels: it survives nothing but the picture.
 SRT/VTT survive re-encodes and platform players but carry no word timing. SubStation Alpha (.ass) is the one
@@ -60,6 +64,12 @@ text is emitted as a whole cue rather than false word-level karaoke. libass perf
 local font that covers the script. `--font` overrides `_font`. Translations and word-level overrides are mutually
 exclusive because they have different review contracts.
 
+PHRASE CUES (v5.3). A phase in a script written without spaces (Japanese, Chinese, Thai) reaches this tool as phrase
+cues: groups marked "finished": true by lib/captions.js, with their own lines. A phrase cue is written whole, like a
+translated cue: its lines joined by \\N, no \\k syllables, no per-word transition. A word override that lands in one is
+a finding; the line is changed in captions.json "text" instead. Name a font that covers the script with --font or
+--fonts-dir. Groups of a script written with spaces are written exactly as before (references/second-language.md).
+
 --burn prints the ffmpeg video-filter for export.py / a v1-v2 timeline:  ass='C\\:/…/film.ass'  (filtergraph
 escaping: ':' → '\\:', backslashes → '/'). JSON out (--json): {ass, srt, vtt, cues, words, styles, burn_filter, findings}.
 
@@ -78,7 +88,9 @@ try:
 except Exception:                                               # pragma: no cover - tools dir moved
     SRT = None
 
-CAPTIONS_JS = os.path.normpath(os.path.join(HERE, '..', 'lib', 'captions.js'))
+CAPTIONS_JS = next((p for p in (os.path.normpath(os.path.join(HERE, '..', 'lib', 'captions.js')),               # the plugin folder
+                                os.path.normpath(os.path.join(HERE, '..', 'scenes', 'lib', 'captions.js')))      # a film project (v5.3: was not looked for)
+                    if os.path.exists(p)), os.path.normpath(os.path.join(HERE, '..', 'lib', 'captions.js')))
 PLAY_W, PLAY_H = 1920, 1080
 
 # the lane's tokens we need for the style rows (mirrors CAP.STYLES at 1080p; node is the source of truth for
@@ -215,6 +227,9 @@ def apply_overrides(doc, overrides, lead=LEAD_DEFAULT):
             findings.append('override "%s" matches no word (indices 0..%d, or phase:i)' % (key, len(table) - 1))
             continue
         g = doc['groups'][row['gi']]; w = g['words'][row['wi']]
+        if g.get('finished'):                                   # a phrase cue (a script written without spaces) has no word-level display to rebuild
+            findings.append('override "%s" lands in %s, a phrase cue: change its line in captions.json "text" (a list sets the cues by hand)' % (key, g.get('id', 'the cue')))
+            continue
         if 'text' in o and o['text'] is not None:
             w['display'] = str(o['text'])
         t0 = float(o['t0']) if o.get('t0') is not None else float(w['start'])
@@ -425,7 +440,7 @@ def build_ass(doc, title='captions', font_override=None, include_all=False):
         tok = STYLE_TOKENS[name]
         g2 = dict(g); g2['in'] = a
         fade = '{\\fad(120,150)}' if not tok.get('waterfall') else '{\\fad(0,180)}'
-        cue_text = localized_text(g2) if g2.get('_localized') else karaoke_text(g2, tok)
+        cue_text = localized_text(g2) if (g2.get('_localized') or g2.get('finished')) else karaoke_text(g2, tok)   # finished: a phrase cue is shown whole
         events.append('Dialogue: 0,%s,%s,%s,,0,0,0,,%s%s' % (ass_time(a), ass_time(b), name, fade, cue_text))
         prev_end = b
     head = ['[Script Info]', '; written by tools/captions_ass.py from the lane\'s caption groups - edit captions.json / captions_overrides.json, not this file',
@@ -475,6 +490,50 @@ def _frame_rgb(video, t, w=640, h=360):
     return a.reshape(h, w, 3) if a.size == w * h * 3 else None
 
 
+LATIN_RECORD = '0c088718fba58c22b9953f38a9c0fbe70ae6780f1f06c5c66c3fe30a6e6a8b03'   # sha256 of _latin_record() on the 5.2.6 file
+
+
+def _latin_record():
+    """Everything this tool writes for groups of a script written with spaces: the .ass text plain, with overrides and
+    with a translation, the word table and the SRT / VTT twins. Its hash was recorded from the 5.2.6 file, so the
+    phrase cues of v5.3 can be shown to leave these outputs byte for byte as they were."""
+    parts = []
+    doc = _synthetic_doc()
+    ass, findings, meta = build_ass(doc, 'selftest')
+    parts += [ass, json.dumps(findings), json.dumps(meta, sort_keys=True), json.dumps(word_table(doc), sort_keys=True)]
+    doc2 = _synthetic_doc()
+    f2 = apply_overrides(doc2, {'1': {'text': 'areas'}, 'close:2': {'t0': 1.95, 't1': 2.0}, '99': {'text': 'x'}, 'ask:0': {'t0': 0.5, 't1': 0.4}})
+    ass2, af2, m2 = build_ass(doc2, 'overrides', 'Segoe UI')
+    parts += [ass2, json.dumps(f2), json.dumps(af2), json.dumps(m2, sort_keys=True)]
+    doc3 = _synthetic_doc()
+    tmpl = translation_template(doc3, 'de', 'ltr', '')
+    for k, (gid, entry) in enumerate(sorted(tmpl['groups'].items())):
+        entry['lines'] = ['Zeile %d' % k, 'zweite Zeile'][:1 + k % 2]
+    f3 = apply_translations(doc3, tmpl)
+    ass3, af3, m3 = build_ass(doc3, 'localized')
+    parts += [ass3, json.dumps(f3), json.dumps(af3), json.dumps(m3, sort_keys=True), json.dumps(tmpl, sort_keys=True, ensure_ascii=False)]
+    if SRT:
+        d = tempfile.mkdtemp(prefix='capass_rec_')
+        try:
+            for name, dd in (('a', doc), ('b', doc2), ('c', doc3)):
+                cs = SRT.cues(dd)
+                SRT.write_srt(cs, os.path.join(d, name + '.srt')); SRT.write_vtt(cs, os.path.join(d, name + '.vtt'))
+                parts += [open(os.path.join(d, name + '.srt'), encoding='utf-8').read(), open(os.path.join(d, name + '.vtt'), encoding='utf-8').read()]
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+    return hashlib.sha256('\x1e'.join(parts).encode('utf-8')).hexdigest()
+
+
+def _phrase_doc():
+    """A fictional Japanese phrase cue (two lines, shown whole) between two word-timed English cues."""
+    doc = _synthetic_doc()
+    toks = [('先週', 1.06, 1.2), ('四十二台', 1.22, 1.36), ('の', 1.36, 1.4), ('変圧器', 1.4, 1.46), ('が', 1.46, 1.49)]
+    doc['groups'][1] = {'id': 'cg-1', 'phase': 'risk', 'fate': 'rail', 'style': 'anchor', 'in': 1.02, 'out': 1.5, 'finished': True,
+                        'text': '先週、42台の変圧器が定格を超えて運転し、', 'lines': ['先週、42台の変圧器が', '定格を超えて運転し、'],
+                        'words': [{'w': w, 'display': w, 'start': a, 'end': b, 'em': False, 'i': i} for i, (w, a, b) in enumerate(toks)]}
+    return doc
+
+
 def selftest():
     import numpy as np
     doc = _synthetic_doc()
@@ -509,6 +568,46 @@ def selftest():
     stale['groups']['cg-0']['source'] = 'old narration'
     assert any('source is stale' in x for x in apply_translations(_synthetic_doc(), stale)), stale
     assert "fontsdir='" in burn_filter('/tmp/a.ass', '/tmp/fonts')
+    # v5.3: what this tool writes for a script written with spaces is what 5.2.6 wrote
+    if SRT:
+        rec = _latin_record()
+        assert rec == LATIN_RECORD, 'the outputs for Latin-script groups changed: sha256 %s, recorded %s' % (rec, LATIN_RECORD)
+    # v5.3: a phrase cue (a script written without spaces) is written whole; its neighbours keep their word timing
+    doc4 = _phrase_doc()
+    ass4, af4, m4 = build_ass(doc4, 'phrases', 'Yu Gothic')
+    ev = [ln for ln in ass4.splitlines() if ln.startswith('Dialogue:')]
+    assert not af4 and m4['cues'] == 3 and len(ev) == 3, (af4, m4)
+    assert ev[1].endswith('{\\fad(120,150)}先週、42台の変圧器が\\N定格を超えて運転し、') and '\\k' not in ev[1], ev[1]
+    assert '\\k' in ev[0] and '\\k' in ev[2] and 'Yu Gothic' in ass4, ass4[:900]
+    f4 = apply_overrides(_phrase_doc(), {'risk:1': {'text': '42台'}, 'ask:1': {'text': 'areas'}})
+    assert len(f4) == 1 and 'a phrase cue' in f4[0] and 'cg-1' in f4[0], f4
+    doc5 = _phrase_doc()
+    apply_overrides(doc5, {'risk:1': {'text': '42台'}})
+    assert doc5['groups'][1]['lines'] == ['先週、42台の変圧器が', '定格を超えて運転し、'] and doc5['groups'][1]['words'][1]['display'] == '四十二台', doc5['groups'][1]
+    if SRT:
+        assert SRT.cues(doc4)[1][2] == '先週、42台の変圧器が\n定格を超えて運転し、', SRT.cues(doc4)
+    phrases_e2e = 'node not found: the grouper was not run'
+    if shutil.which('node') and os.path.exists(CAPTIONS_JS):
+        work = tempfile.mkdtemp(prefix='capass_ja_')
+        try:
+            toks, t = [], 0.1
+            for w, pause in (('先週', 0.3), ('四十二台', 0), ('の', 0), ('変圧器', 0), ('が', 0), ('定格', 0), ('を', 0), ('超え', 0), ('て', 0), ('運転', 0), ('し', 0.32),
+                             ('そのうち', 0), ('九台', 0), ('は', 0), ('病院', 0), ('に', 0), ('電力', 0), ('を', 0), ('送っ', 0), ('て', 0), ('い', 0), ('ます', 0)):
+                toks.append({'t': round(t, 3), 'w': w}); t += 0.085 * len(w) + pause
+            json.dump({'total': round(t + 1.0, 3), 'phases': [{'name': 'risk', 'start': 0.4, 'dur': round(t + 0.3, 3)}]}, open(os.path.join(work, 'film_ja_phases.json'), 'w'))
+            json.dump({'risk': toks}, open(os.path.join(work, 'film_ja_words.json'), 'w'))
+            json.dump({'text': {'risk': '先週、42台の変圧器が定格を超えて運転し、そのうち9台は病院に電力を送っています。'}}, open(os.path.join(work, 'captions_ja.json'), 'w', encoding='utf-8'), ensure_ascii=False)
+            keep, tempfile.tempdir = tempfile.tempdir, work     # load_groups makes its own folder: keep it inside this one, which is removed
+            try:
+                gdoc = load_groups(os.path.join(work, 'film_ja_words.json'), os.path.join(work, 'captions_ja.json'))
+            finally:
+                tempfile.tempdir = keep
+            ass5, af5, m5 = build_ass(gdoc, 'ja')
+            assert not af5 and m5['cues'] == 2 and m5['k_tags'] == 0 and all(g.get('finished') for g in gdoc['groups']), (af5, m5)
+            assert '先週、42台の変圧器が\\N定格を超えて運転し、' in ass5 and 'そのうち9台は病院に\\N電力を送っています。' in ass5, ass5[-400:]
+            phrases_e2e = 'vo/<name>_words.json in Japanese -> 2 phrase cues, 0 \\k tags'
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
     # files + the SRT/VTT twin
     ass_path = os.path.join(d, 'self.ass'); open(ass_path, 'w', encoding='utf-8-sig').write(ass1)
     if SRT:
@@ -533,6 +632,9 @@ def selftest():
         assert rows.min() > 360 * 0.6, 'caption pixels found above the lane (row %d of 360)' % rows.min()   # lane sits in the bottom 40 %
     print('captions_ass selftest OK: %d cues, %d \\k tags, styles %s; burn frames lit=%d px (accent %d px); %s' % (
         meta['cues'], meta['k_tags'], ','.join(meta['styles']), lit, gold, vf))
+    print('captions_ass selftest OK (v5.3): Latin-script outputs equal the 5.2.6 record%s; a phrase cue is written whole (%s)' % (
+        '' if SRT else ' (SRT twin missing: not compared)', phrases_e2e))
+    shutil.rmtree(d, ignore_errors=True)
     return 0
 
 

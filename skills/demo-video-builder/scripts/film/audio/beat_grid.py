@@ -1,4 +1,6 @@
 # -*- coding: utf-8 -*-
+# Parts of this file are ported from third-party code under the Apache License 2.0 and changed here: see the
+# NOTICE.md of the FDE Demo Builder plugin.
 """beat_grid.py — a beat grid for the music bed, so the few cuts that are not word-anchored can land on bars.
 
     python audio/beat_grid.py bed.mp3 --out out/beats_film.json

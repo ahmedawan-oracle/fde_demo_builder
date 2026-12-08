@@ -77,7 +77,7 @@
   },
   "title": {
    "type": "string",
-   "default": "Monday, answered.",
+   "default": "The Monday question",
    "role": "content",
    "portrays": [
     "subject_tagline"
@@ -86,7 +86,7 @@
   },
   "subtitle": {
    "type": "string",
-   "default": "From an analyst’s notebook to a question anyone can ask",
+   "default": "Asked where the data already is",
    "role": "content",
    "portrays": [
     "subject_tagline"

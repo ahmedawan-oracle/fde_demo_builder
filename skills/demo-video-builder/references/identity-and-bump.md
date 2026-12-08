@@ -31,6 +31,24 @@ gate passes with a note. A mean colour is blind to an element that merely moves 
 job of `pair anchors` and `motion traced`; this gate answers a different question: did a shot I did not touch
 render as the same picture at every frame.
 
+## Upgrading to 5.3: render the previous version once more
+
+v5.3 changes how every picture is coded: BT.709 data, limited range, tagged, where 5.2.6 wrote the SD matrix tag
+on a 1080p film (`delivery-colour.md`). A render made on 5.2.6 and a render of the same picture made on 5.3
+therefore differ in bytes, and their mean colour can be further apart than this gate allows: about 0.7 ΔE76 was
+measured on one picture when the policy was built, against the limit of 0.5. This is the one upgrade note of 5.3:
+
+- **Render once more before you compare.** The previous film of a bump must be a 5.3 render. Against a film
+  rendered on 5.2.6 `identity colour` can fail on every untouched shot, because the encode changed, not the edit.
+- **`--skip-render` does not reuse an older picture.** `python build_film.py --skip-render` on a picture rendered
+  before the policy stops with one line: `REFUSING: out/seg_<name>.mp4 was rendered before the colour policy
+  (...). Render it again: drop --skip-render.`
+- **An older film keeps its QA verdict.** On a film for which no take in `out/takes.jsonl` records a colour
+  policy, the three colour rows warn and do not fail; `colour tags` says `warn: rendered before the v5.3 colour
+  policy - rebuild once to correct the tags`. Once a build on 5.3 has recorded the policy, wrong tags fail.
+- **Exports and kept takes follow.** Exports made before the change are made again from the new film, and a
+  range is joined only to a take built on the policy in use (`tools/span.py`).
+
 Standalone: `python gates/identity_gate.py <project> out/v3.mp4 [out/v4.mp4] --changed send`.
 
 Selftest: `python gates/identity_gate.py --selftest` — two synthetic three-shot clips where the middle shot

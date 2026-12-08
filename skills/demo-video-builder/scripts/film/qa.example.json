@@ -1,5 +1,4 @@
 {
- "max_hold": 5.0,
  "authored": [
   "scenes/film.html",
   "scenes/shots.js",
@@ -13,8 +12,18 @@
   "generally available",
   "available now",
   "guaranteed",
-  "100% accurate"
+  "100% accurate",
+  "instantly",
+  "seamless",
+  "unlock the power",
+  "streamline your workflow",
+  "revolutionary",
+  "game-changing"
  ],
+ "narration": {
+  "mode": "draft",
+  "require_signoff": "warn"
+ },
  "hygiene_patterns": {
   "email": "[\\w.+-]+@[\\w-]+\\.[a-z]{2,}",
   "OCI OCID": "ocid1\\.[a-z]+\\.oc1",
@@ -23,6 +32,11 @@
   "customer names (add yours)": "\\b(ExampleCustomerA|ExampleCustomerB)\\b"
  },
  "claims": "claims.json",
+ "absolutes": {"sweeping": "warn"},
+ "text": {
+  "_note": "exempt: the one authored string that is also a narration line. The opening card types the question the product is asked in beat 05, word for word, and the row `text budget` reads a spoken sentence written on a card as printed twice. Here no caption prints that line: its phase is 'drop' in scenes/captions.json. A film without such a string removes this block.",
+  "exempt": ["Which regions missed their on-time delivery target last week?"]
+ },
  "seams": "seams.json",
  "seam_edges": 1.0,
  "brief": "BRIEF.md",
@@ -30,6 +44,7 @@
  "storyboard": "STORYBOARD.md",
  "ledger": "media.jsonl",
  "swatches": "swatches.json",
+ "continuity": {"also": [], "acts": [0], "breaks": []},
  "overlay_safe_box": 0.8,
  "overlay_action_box": 0.9,
  "caption_max_words": 6,
@@ -51,8 +66,6 @@
   "psnr": 40
  },
  "motion": {
-  "allow_doc": "the Send click: the cursor's click ring lands on the control and the spotlight releases between the cut and the pull-out (SEND .. SEND + 0.55); the real footage holds its first frame until SEND + 0.45, so this is the only recreated motion in that window",
-  "allow": [[26.55, 27.15]],
   "mask": [
    [
     0,
@@ -61,5 +74,15 @@
     180
    ]
   ]
- }
+ },
+ "camera_policy": {"scale_tol": 0.003, "shift_px": 0.5, "max_allowed": 2},
+ "highlight_fit": {"min_on_line": 0.70, "cover": 0.8, "h_max": 1.4, "line_box_em": 1.2, "box_ink": 0.10, "dark_luma": 96},
+ "claim_legible": {"floor_pct": 2.6, "fail": false, "lead": 0.4, "max_frames": 24},
+ "edges": {"tolerance_px": 2, "fade_edges": {}},
+ "loading_terms": ["loading", "working", "thinking", "please wait"],
+ "shot_edges": {"dissolves": [], "always": [], "allow": [], "cut": 5.0, "cut_ratio": 2.5, "cut_share": 0.6, "short_shot": 0.6},
+ "luma_steps": {"step": 10, "pop": 6, "dip": 10, "allow": []},
+ "wordless_hold": {"warn": 2.0, "fail": 2.5, "allow": []},
+ "name_scan": {"every": 3.5, "allow": [], "shot_edges": true, "captions": true, "max_ocr_frames": 600, "backend": "auto"},
+ "leak": {"film_every": 0}
 }

@@ -1,9 +1,12 @@
 {
  "_doc": [
   "captions.json for the customer-story template -> copy to scenes/captions.json (new-film does this).",
-  "Lane style ink (the skin's captions.style: skins/paper.json - dark ink on the light paper); the hero question in karaoke;",
-  "no kinetic in a story; title, turn, change and close cards drop (their words are already on screen).",
-  "Real beats carry a lower third (OVL.lowerThird) - the lane lifts above a visible lower third by itself.",
+  "Lane style ink (the skin's captions.style: skins/paper.json - dark ink on a light plate). The burned-in lane shows one line, 'today': no screen spells out what the analyst says about the new routine, the screen of beat 08 holds still, and the caption line of that beat in STORYBOARD.md has a <...> for where the screen is blank under the lane.",
+  "Every other phase is 'drop'. 'open': the title card prints the film's title and the honesty tag, and the sentence about the team is spoken, not printed. 'turn', 'change' and 'close' are cards whose words or figures are already on screen. 'before' and 'work': the page scrolls under the lane. 'ask': the typed question is its own caption. 'answer': the product screen shows the answer the voice reads, and an underline marks its figure.",
+  "A caption burned in over a recorded screen lies on a blank part of that screen, like every other overlay there, or its phase is 'drop'; a phase whose words the screen itself spells out is 'drop' as well. The lane takes at most the middle four fifths of the width, between 75 % and 90 % of the height. If the screen of beat 08 is not blank there, make 'today' 'drop' and put one other spoken line on the rail where the screen under the lane is blank: QA's captions row fails on a caption file with no cue.",
+  "A dropped phase keeps its groups in out/caption_groups.json. The caption files the build writes hold the lines the lane shows; `python tools/captions_srt.py out/caption_groups.json out/<film>.all.srt --vtt out/<film>.all.vtt --all` writes every line, the dropped ones too.",
+  "The analyst's beats carry a lower third (OVL.lowerThird), which lies on a blank part of the recorded screen as well. On beat 08 it shares the screen with the lane: put its rectangle in the `avoid` list of lane.draw and the lane rises clear of it, so the screen has to be blank that high while the lower third is up.",
+  "No karaoke and no kinetic phase: the hero question is typed on the screen itself, and a story has no kinetic line.",
   "Everything here is fictional (Acme). Keep this file in qa.json 'authored'."
  ],
  "template": "customer-story",
@@ -14,11 +17,11 @@
  "creditKeepOut": 4.0,
  "phases": {
   "open": "drop",
-  "before": {"fate": "rail", "style": "ink", "ink": "dark"},
+  "before": "drop",
   "turn": "drop",
-  "work": {"fate": "rail", "style": "ink", "ink": "dark"},
-  "ask": {"fate": "rail", "style": "karaoke", "ink": "dark"},
-  "answer": {"fate": "rail", "style": "ink", "ink": "dark"},
+  "work": "drop",
+  "ask": "drop",
+  "answer": "drop",
   "change": "drop",
   "today": {"fate": "rail", "style": "ink", "ink": "dark"},
   "close": "drop"

@@ -1,17 +1,18 @@
 {
  "_doc": [
-  "seams.json — the vector ledger: one row per CUT of the film (seam:true hand-offs are not cuts and stay out).",
-  "Write it BEFORE the shots. cut = seconds, or a cue expression: P.<phase>, P.<phase>_end, wt(<phase>,<word>[,n]), arithmetic.",
-  "axis x|y|z; dir: x -1 = leftward (the current), y -1 = upward (elevation), z +1 = push / growing, z -1 = pull / arrival.",
+  "seams.json — the ledger of joins: one row per CUT of the film (seam:true hand-offs are not cuts and stay out).",
+  "Write it BEFORE the shots. cut = seconds, or a cue expression: P.<phase>, P.<phase>_end, wt(<phase>,<word>[,n]), FILM.<key>, arithmetic.",
+  "On a locked film (film.json product_camera locked) a join that touches the product screen is {\"type\": \"dissolve\", \"technique\": \"dissolve\", \"dur\": 0.5} (a change of surface, a time skip, a card and the product) or {\"type\": \"plain\", \"technique\": \"cut\"} (inside a run); lib/footage.js draws the incoming shot of a footage-to-footage dissolve itself, so that row needs no selector; exit.selector names a card that leaves, entry.selector a card that arrives. The seam lint refuses a row that scales or moves the footage layer (references/joins-and-page-fades.md).",
+  "A dissolve: for dur seconds (0.3 to 0.8) that END on the cut the incoming picture fades in over the opaque outgoing one; nothing moves. Key the row's cut and the incoming shot's t0 to one expression. A card that leaves through a dissolve ends its hold row where the window opens (FILM.holds t1 = the cut - dur).",
+  "Card to card keeps the card techniques: axis x|y|z; dir: x -1 = leftward (the current), y -1 = upward (elevation), z +1 = push / growing, z -1 = pull / arrival.",
   "exit and entry must share axis AND dir; consecutive rows never reverse without cause: click | chapter | impact.",
-  "technique: cut-the-curve (default) | zoom-through (z+1) | inverse zoom-through (z-1) | combined (x + both shrink) | rack-focus | waterfall.",
-  "Reserved vectors (y-1, z+1, z-1): spend at most one per act. A film repeats 2–3 techniques.",
-  "selectors: the layer the scene lets SEAM drive (SEAM.apply) — or #camera, which the scene composes itself via SEAM.offset().",
+  "technique: cut-the-curve (default) | zoom-through (z+1) | inverse zoom-through (z-1) | combined (x + both shrink) | rack-focus | waterfall | dissolve | cut.",
+  "Reserved vectors (y-1, z+1, z-1): spend at most one per act. A film repeats 2–3 techniques; a dissolve counts as one, a plain cut does not.",
+  "selectors: the layer the scene lets SEAM drive (SEAM.apply). On a film that is not locked a footage-to-footage vector seam lives on ONE wrapper: name the exit row \"#camera\" and the entry row \"#camera-in\"; the scene asks SEAM.offset for both and draws the visible side.",
   "opts: per-row overrides of the technique defaults (travel, exitDur, entryDur, blur, peak, dx …).",
-  "export_timeline.js writes the resolved rows into out/timeline.json; gates/seam_gate.py measures them on the rendered film.",
-  "Fictional Acme sample: recreated chat -> title card -> (match-cut) hero dive onto the staged notebook -> question -> (gl lightLeak) close.",
-  "A footage-to-footage seam lives on ONE wrapper: name the exit row \"#camera\" and the entry row \"#camera-in\"; the scene asks SEAM.offset for both and draws the visible side.",
-  "Shader seams: {\"type\": \"gl\", \"technique\": \"chromaSplit|warpDissolve|lightLeak|flashWhite|iris|slitScan|crossWarp\", \"cut\": ..., \"dur\": 0.3, \"split\": 0.5, \"cause\": ...}. No exit/entry vectors: the two sides are textures and the window (dur, split before/after the cut) IS the transition. The scene feeds SEAM.glSeams() to GL.cutTransition (lib/shaders.js); dur stays within 0.1-0.5 s, whip/zoom kinds need a cause, flashWhite/lightLeak are exempt from the luma-spike check because they brighten by design. Never between two product screens."
+  "export_timeline.js writes the resolved rows into out/timeline.json; gates/seam_gate.py validates the ledger and measures the vector rows on the rendered film, and the frames of a dissolve are judged by the rows shot edges and luma steps.",
+  "Fictional Acme sample: the hook card -> (cut-the-curve, leftward) the title card -> (dissolve) the notebook, whole and still -> (dissolve) the question in the chat -> (dissolve) the closing card.",
+  "Shader seams: {\"type\": \"gl\", \"technique\": \"chromaSplit|warpDissolve|lightLeak|flashWhite|iris|slitScan|crossWarp\", \"cut\": ..., \"dur\": 0.3, \"split\": 0.5, \"cause\": ...}. No exit/entry vectors: the two sides are textures and the window (dur, split before/after the cut) IS the transition. The scene feeds SEAM.glSeams() to GL.cutTransition (lib/shaders.js); dur stays within 0.1-0.5 s, whip/zoom kinds need a cause, flashWhite/lightLeak are exempt from the luma-spike check because they brighten by design. Never between two product screens, and under the product or boardroom register never over a footage shot (the sample has none)."
  ],
  "current": "x-1",
  "fps": 30,
@@ -38,47 +39,37 @@
   },
   {
    "id": "title->notebook",
-   "type": "match-cut",
-   "cut": "wt('nb','notebook') - 0.9",
+   "cut": "P.nb",
+   "type": "dissolve",
+   "technique": "dissolve",
+   "dur": 0.5,
    "act": "demo",
    "cause": "chapter",
-   "carrier": {
-    "out": "#titleCard",
-    "in": "#reveals"
+   "exit": {
+    "selector": "#titleCard"
    },
-   "_note": "the title card cuts out on the frame the hero plate appears; lib/reveals.js REVEAL.heroDive flies the first still onto the staged notebook window and the lane takes over on dive.end (FILM.dive)"
+   "_note": "a card to the product: the title card fades out over the whole notebook screen, which the scene draws under it from the moment the window opens (lane.lead). P.nb is the start of the notebook phase: FILM.openEnd and the first shot of shots.js are keyed to the same expression."
   },
   {
    "id": "notebook->question",
    "cut": "P.ask",
-   "technique": "cut-the-curve",
+   "type": "dissolve",
+   "technique": "dissolve",
+   "dur": 0.5,
    "act": "demo",
-   "exit": {
-    "selector": "#camera",
-    "axis": "x",
-    "dir": -1
-   },
-   "entry": {
-    "selector": "#camera-in",
-    "axis": "x",
-    "dir": -1
-   }
+   "_note": "a change of surface, the notebook then the chat: footage on both sides, so the row names no selector and lib/footage.js draws the incoming shot in a second layer. Nothing is scaled or moved."
   },
   {
    "id": "answer->close",
-   "type": "gl",
-   "technique": "lightLeak",
    "cut": "P.close",
-   "dur": 0.4,
-   "split": 0.15,
+   "type": "dissolve",
+   "technique": "dissolve",
+   "dur": 0.5,
    "act": "close",
-   "opts": {
-    "intensity": 0.45,
-    "width": 0.06,
-    "color": "#E56B5E",
-    "color2": "#204A56"
+   "entry": {
+    "selector": "#closeCard"
    },
-   "_note": "the one shader accent: <= 2 frames over the footage side (split 0.15 x 0.4 s = 0.06 s before the cut, envelope still dim), accent + ground only, never gold; the leak never grades the answer still. The scene feeds SEAM.glSeams() to GL.cutTransition with lane.imageFor('answer') on the footage side."
+   "_note": "the product to a card: the closing card fades in over the settled answer. The scene shows the card, in its first state, from the moment the window opens."
   }
  ]
 }

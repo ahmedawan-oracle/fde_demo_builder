@@ -29,12 +29,39 @@
      streak      CAM.speed / CAM.streak / CAM.travelBlur: directional blur that rides the camera speed
      trace       CAM.trace: 30 fps camera curves + scheduled-motion windows for gates/motion_diag.py
      frames      CAM.frameIdx / CAM.stepHold: quantize stepped effects on the integer frame index
+     policy      (v5.3) film.json "product_camera" decides what CAM.lint asks of a footage shot (numbers in CAM.POLICY):
+                 locked           the whole recorded screen at scale 1: no establish, move (however slow), drift, idle,
+                                  framed start, staging or entry accent, and no clip that is itself a part of the
+                                  screen (a still or seq cut to a narrower crop, a page drawn without its chrome; a clip
+                                  clips.json marks "broll": true is camera footage and may be cropped). A shot with
+                                  allow_push: '<reason>' is exempt, is listed, and follows the establish-push rules; at
+                                  most two per film.
+                 establish-push   one establish plus at most one move per shot, no scale reversal inside a shot, no move
+                                  on a shot under 3 s, and only the first shot of a run establishes (run = consecutive
+                                  shots with the same `run` id, or with no id the same clip, less than 0.5 s apart).
+                                  The establish is the leg `establish` wrote, or a first push-in written by hand on a
+                                  shot that opens on the whole screen.
+                 either           a scroll ends before its shot does, at most two highlights at once, no highlight that
+                                  a guard window (a seam or dissolve) leaves under 0.2 s, none with no cue, no rect or
+                                  an id used twice, none whose `until` word is spoken before it starts (it ends
+                                  before it starts: the rule `highlight reversed`; such a highlight is not counted
+                                  among those on screen at once and gets no window in the trace); a box, row or tag
+                                  ends on the occurrence its `until` names (until: [phase, word, n]), in the trace
+                                  and in the lane (lib/footage.js); the trace of a shot holds the two fades of a box,
+                                  row or tag only when it is on screen in that shot, so one whose cue is spoken while
+                                  no shot shows its clip (the warning `highlight off shot`) has no window either
+                 key absent       none of the above: the film is linted and traced exactly as 5.2.6 did it (an `until`
+                                  word is read at its first occurrence)
 
    Node CLI (same require() chain as export_timeline.js; run after gen_vo_multivoice.py every time):
      node scenes/lib/camera.js --curves scenes/timing_<name>_data.js scenes/shots.js broll/clips.js [--out out] [--fps 30]
+                               [--policy locked|establish-push] [--film film.json]
        -> out/camera_curves.json  per-shot samples {t,s,cx,cy}, speed px/frame, windows of scheduled motion
        -> out/camera_report.json  pose ladder, lint items (WARN/FAIL), zoom budget per shot, seq schedules
        exit 1 when any lint item is a FAIL or any shot exceeds the zoom budget.
+       The policy is --policy, else "product_camera" of film.json (--film, beside out/, beside scenes/, or the working
+       folder). With a policy both files also carry it, each shot its staged / allow_push / run / time_lapse / scroll
+       stops / page fade, and the report a `highlights` list (clip rects, windows, stage rects) for gates/highlight_gate.py.
      node scenes/lib/camera.js --selftest   -> JSON {ok, fails}; exit 0 ok / 1 fails (ease table parity, idle scoping, lint) */
 (function (root) {
   'use strict';
@@ -79,6 +106,23 @@
     seams: { maxKinds: 2, accentShare: 0.25 },
     onion: { samples: 9, maxSamples: 60, alphaLo: 0.14 }
   };
+  /* ---------- camera policy (film.json "product_camera"): the numbers behind the policy rules of CAM.lint ----------
+     Kept out of RULES on purpose: the camera report of a film with no policy stays byte-identical to 5.2.6. */
+  const POLICY = {
+    names: ['locked', 'establish-push'],
+    locked: { scaleTol: 0.003, shiftPx: 0.5, maxAllowed: 2, reasonMin: 8 },
+    pump: { moves: 1, minShot: 3.0, runGap: 0.5 },
+    scroll: { pxs: 800 },
+    hl: { maxAtOnce: 2 },
+    lapse: { rate: 2.0 }
+  };
+  /* the active policy: an explicit option wins, else what the scene data says (window.FILM_CFG.product_camera, written from
+     film.json). undefined = a film from before the key existed. */
+  const policyOf = o => { const p = o && o.policy !== undefined ? o.policy : (root.FILM_CFG ? root.FILM_CFG.product_camera : undefined); return p === null ? undefined : p; };
+  /* is a pose off the whole screen? (scale outside 1 +/- scaleTol, or the picture shifted by shiftPx or more) */
+  const offWhole = p => Math.abs(p.s - 1) > POLICY.locked.scaleTol || Math.hypot(p.cx - STAGE[0] / 2, p.cy - STAGE[1] / 2) * p.s >= POLICY.locked.shiftPx;
+  /* allow_push as a reason: a string of at least reasonMin characters that holds a letter, else '' */
+  const reasonOf = v => { const s = typeof v === 'string' ? v.trim() : ''; return s.length >= POLICY.locked.reasonMin && /\p{L}/u.test(s) ? s : ''; };
 
   /* ---------- pose: {s, cx, cy} on the 1280x720 stage ---------- */
   /* the stage clamp applyCam performs (so budgets, curves and seams see the camera that is really rendered) */
@@ -144,6 +188,9 @@
   const sourceWidth = c => !c ? RULES.budget.outW : (c.kind === 'page' ? (c.chrome ? (c.frameW || 1920) : c.band[2]) : c.crop[2]);
   /* effective upsample of the recording's pixels on the output: s * outW / sourceWidth (1920-px recording at s=1 -> 1.0) */
   const upsample = (s, clip, outW) => s * (outW || RULES.budget.outW) / sourceWidth(clip);
+  /* how much larger than recorded a clip is drawn at camera scale 1: 1 for the whole 1920 px screen, more for a still or
+     seq cut to a narrower crop and for a page drawn without its chrome (1 when the clip is unknown) */
+  const shownScale = function (c) { try { const w = c ? sourceWidth(c) : 0; return w > 0 ? RULES.budget.outW / w : 1; } catch (e) { return 1; } };
   /* the camera scale at which the upsample reaches the cap (2.0 by default) */
   const maxScale = (clip, cap, outW) => (cap || RULES.budget.fail) * sourceWidth(clip) / (outW || RULES.budget.outW);
   /* per-shot budget: peak scale over the ladder, its upsample, level ok/warn/fail, headroom offenders (fit rects > 88 %) */
@@ -461,7 +508,107 @@
     const hard = SHOTS.filter(s => !s.seam).length;
     if (Object.keys(kinds).length > RULES.seams.maxKinds) items.push({ shot: '*', level: 'WARN', rule: 'seam kinds', detail: `${Object.keys(kinds).join(', ')} (one primary + <= 2 accents)` });
     if (hard && accents / hard > RULES.seams.accentShare) items.push({ shot: '*', level: 'WARN', rule: 'accent share', detail: `${accents}/${hard} cuts are accent seams (<= 25 %)` });
-    return { items, fails: items.filter(x => x.level === 'FAIL').length, warns: items.filter(x => x.level === 'WARN').length };
+    /* a scroll plan's own findings are reported whatever the policy (FOOT.withScroll is itself v5.3) */
+    SHOTS.forEach((sh, i) => ((sh.scrollPlan && sh.scrollPlan.issues) || []).forEach(x => items.push({ shot: name(sh, i), level: 'FAIL', rule: 'scroll plan', detail: x })));
+    const policy = policyOf(o), allowed = [];
+    if (policy !== undefined) lintPolicy(SHOTS, policy, o, items, allowed, name);
+    const res = { items, fails: items.filter(x => x.level === 'FAIL').length, warns: items.filter(x => x.level === 'WARN').length };
+    if (policy !== undefined) { res.policy = policy; res.allowed = allowed; }   // a film with no policy keeps the 5.2.6 shape
+    return res;
+  }
+  /* runs: consecutive shots on one surface (the same `run` id, or with no id the same clip), each starting within
+     runGap of the end of the one before -> [[shot index, ...], ...] */
+  function runsOf(SHOTS) {
+    const key = sh => (sh.run !== undefined && sh.run !== null ? 'run:' + sh.run : 'clip:' + sh.clip), out = [];
+    SHOTS.forEach(function (sh, i) {
+      const p = i ? SHOTS[i - 1] : null;
+      if (p && key(p) === key(sh) && sh.t0 - (p.t1 === undefined ? sh.t0 : p.t1) <= POLICY.pump.runGap + 1e-6) out[out.length - 1].push(i); else out.push([i]);
+    });
+    return out;
+  }
+  /* the policy rules (levels: FAIL blocks the build, WARN is printed, NOTE lists an allowed push and is not counted).
+     o: {T, HL, CL, guards} add the highlight rules; `allowed` collects {shot, reason} of every accepted allow_push. */
+  function lintPolicy(SHOTS, policy, o, items, allowed, name) {
+    if (POLICY.names.indexOf(policy) < 0) { items.push({ shot: '*', level: 'FAIL', rule: 'camera policy', detail: `unknown product_camera ${JSON.stringify(policy)} (locked | establish-push)` }); return; }
+    const PL = POLICY.locked, PP = POLICY.pump, opener = {}, earlier = {};
+    runsOf(SHOTS).forEach(r => r.slice(1).forEach((i, k) => { opener[i] = r[0]; earlier[i] = r.slice(0, k + 1); }));
+    /* a shot that leaves the whole screen at any point: it opens framed, or one of its legs lands off it */
+    const LAD = SHOTS.map(sh => ladder(sh)), framed = LAD.map(L => offWhole(L.open) || L.legs.some(l => offWhole(l.to)));
+    SHOTS.forEach(function (sh, i) {
+      const L = LAD[i], id = name(sh, i), add = (level, rule, detail) => items.push({ shot: id, level, rule, detail });
+      /* the leg FOOT.fullscreen wrote for `establish` */
+      const keyed = (sh.establish && L.legs.find(l => Math.abs(l.t0 - (sh.t0 + sh.establish.hold)) < 2e-3 && Math.abs(l.dur - sh.establish.dur) < 2e-3)) || null;
+      const moves = L.legs.filter(l => l.verb !== 'hold');
+      const reason = reasonOf(sh.allow_push), clip = o.CL ? o.CL[sh.clip] : null, shown = shownScale(clip);
+      let pump = policy === 'establish-push';
+      if (policy === 'locked') {
+        if (sh.allow_push !== undefined && !reason) add('FAIL', 'allow_push reason', `allow_push must say why, in words (got ${JSON.stringify(sh.allow_push)})`);
+        if (reason) { allowed.push({ shot: id, reason }); add('NOTE', 'allowed push', reason); pump = true; }
+        else {
+          const st = L.open;
+          if (clip && !clip.broll && shown > 1 + PL.scaleTol) add('FAIL', 'locked crop', clip.kind === 'page'
+            ? `clip ${sh.clip} is a page drawn without its chrome, x${shown.toFixed(3)} the size it was recorded at (a locked shot is the whole recorded screen: add "chrome": {} to the clip)`
+            : `clip ${sh.clip} is a ${sourceWidth(clip)} px wide part of the recording, drawn x${shown.toFixed(3)} the size it was recorded at (a locked shot is the whole recorded screen: extract the full frame)`);
+          if (!sh.establish && offWhole(st)) add('FAIL', 'locked start', `opens framed at x${st.s.toFixed(3)} (a locked shot is the whole recorded screen at scale 1)`);
+          if (sh.establish) add('FAIL', 'locked establish', `establish {hold ${sh.establish.hold}, dur ${sh.establish.dur}} (no establishing push on a locked film)`);
+          /* every leg that moves the picture, also one too slow to earn a verb (under 2 % of scale, under 8 px of travel) */
+          L.legs.filter(l => l !== keyed && (l.verb !== 'hold' || offWhole(l.to))).forEach(l => add('FAIL', 'locked move', `${l.verb === 'hold' ? 'slow move' : l.verb} to x${l.to.s.toFixed(3)} at ${l.t0} s (no camera move on a locked film)`));
+        }
+        if (sh.drift) add('FAIL', 'locked drift', `drift ${sh.drift} per second`);
+        if (sh.idle) add('FAIL', 'locked idle', 'idle breathes the scale of the footage');
+        if (sh.staged) add('FAIL', 'locked staging', 'staged: true shows the screen in a window on a wallpaper (a locked shot fills the frame)');
+        if (sh.enter) add('FAIL', 'locked entry', `enter: ${sh.enter.kind} moves the screen through the cut`);
+      }
+      if (pump) {
+        const zooms = moves.filter(l => /in$|out$|reveal/.test(l.verb)), dir = l => (/in$/.test(l.verb) ? 1 : -1);
+        /* the establish: the leg `establish` wrote, or a first push-in written by hand on a shot that opens on the whole screen */
+        const byHand = !keyed && !offWhole(L.open) && moves.length && /in$/.test(moves[0].verb) ? moves[0] : null;
+        const est = keyed || byHand, extra = moves.filter(l => l !== est);
+        if (extra.length > PP.moves) add('FAIL', 'one move', `${est ? 'establish + ' : ''}${extra.length} moves (${extra.map(l => l.verb).join(', ')}): one establish plus at most one move per shot`);
+        if (zooms.some((l, j) => j && dir(l) !== dir(zooms[j - 1]))) add('FAIL', 'scale reversal', `${zooms.map(l => l.verb).join(' then ')} inside one shot (zooming in and back out reads as pumping)`);
+        if (sh.t1 !== undefined && sh.t1 - sh.t0 < PP.minShot - 1e-6 && moves.length) add('FAIL', 'short shot move', `${moves[0].verb} on a ${(sh.t1 - sh.t0).toFixed(2)} s shot (no move on a shot under ${PP.minShot} s)`);
+        if (opener[i] !== undefined && sh.establish) add('FAIL', 'run establish', `establishes again inside the run ${name(SHOTS[opener[i]], opener[i])} opened (only the first shot of a run establishes; open this one framed)`);
+        else if (opener[i] !== undefined && byHand && earlier[i].some(j => framed[j])) add('FAIL', 'run establish', `goes back to the whole screen and pushes in again inside the run ${name(SHOTS[opener[i]], opener[i])} opened (only the first shot of a run establishes; open this one framed)`);
+      }
+      /* time_lapse: true says a wait is shown faster than it ran, so the film can label it; say it when it is so */
+      const rate = sh.play && typeof sh.play.rate === 'number' ? sh.play.rate : 1, kind = o.CL && o.CL[sh.clip] ? o.CL[sh.clip].kind : null;
+      if (sh.time_lapse !== undefined && typeof sh.time_lapse !== 'boolean') add('WARN', 'time lapse', `time_lapse is true or false (got ${JSON.stringify(sh.time_lapse)})`);
+      else if (sh.time_lapse === true && kind && kind !== 'seq') add('WARN', 'time lapse', `time_lapse on a ${kind} clip: nothing plays`);
+      else if (!sh.time_lapse && rate > POLICY.lapse.rate + 1e-9) add('WARN', 'time lapse', `plays at x${rate} with no time_lapse: true (declare it so the film can label the shortened wait)`);
+      /* page scroll: it ends before the shot does, and stays under the cap */
+      const cap = (sh.scrollPlan && sh.scrollPlan.pxs) || POLICY.scroll.pxs; let y = sh.y0 || 0;
+      (sh.scroll || []).forEach(function (k) {
+        if (sh.t1 !== undefined && k.t0 + k.dur > sh.t1 + 1e-3) add('FAIL', 'scroll across cut', `the scroll to y ${k.y} is still running when the shot ends at ${sh.t1}`);
+        const v = Math.abs(k.y - y) / Math.max(1e-6, k.dur);
+        if (v > cap * 1.001) add('WARN', 'scroll fast', `${Math.round(Math.abs(k.y - y))} px in ${k.dur} s = ${Math.round(v)} px/s (cap ${cap})`);
+        y = k.y;
+      });
+    });
+    if (allowed.length > PL.maxAllowed) items.push({ shot: '*', level: 'FAIL', rule: 'allowed pushes', detail: `${allowed.length} shots carry allow_push (at most ${PL.maxAllowed} per film): ${allowed.map(a => a.shot).join(', ')}` });
+    /* highlights: at most two at once, none that never shows, none the lane cannot draw, none that ends before it starts */
+    const F = root.FOOT;
+    if (!(o.T && o.HL && F && F.hlSchedule)) return;
+    const SC = F.hlSchedule(o.HL, o.T, SHOTS, o.guards, o.CL, policy);
+    /* reversed: the `until` word is spoken before the highlight starts. It is an error of its own, named with both moments,
+       and it is not among the highlights counted below (it is on screen at no time) */
+    SC.filter(e => e.dropped).forEach(e => items.push(e.reversed
+      ? { shot: e.shot >= 0 ? name(SHOTS[e.shot], e.shot) : '*', level: 'FAIL', rule: 'highlight reversed', detail: `'${e.id}' (${e.kind}) on clip ${e.clip}: ${e.dropped}` }
+      : e.invalid
+      ? { shot: '*', level: 'FAIL', rule: 'highlight invalid', detail: `'${e.id}' (${e.kind}) on clip ${e.clip}: ${e.dropped}` }
+      : e.shot < 0
+        ? { shot: '*', level: 'WARN', rule: 'highlight off shot', detail: `'${e.id}' (${e.kind}): ${e.dropped}` }
+        : { shot: name(SHOTS[e.shot], e.shot), level: 'FAIL', rule: 'highlight dropped', detail: `'${e.id}' (${e.kind}) never shows: ${e.dropped}` }));
+    SHOTS.forEach(function (sh, i) {
+      const ev = [];
+      SC.filter(e => e.shot === i && !e.dropped && e.kind !== 'tag' && e.b > e.a).forEach(e => { ev.push([e.a, 1, e.id]); ev.push([e.b, -1, e.id]); });
+      ev.sort((p, q) => p[0] - q[0] || p[1] - q[1]);                    // an end before a start at the same instant: back to back is not stacked
+      const live = []; let worst = null;
+      ev.forEach(function (x) {
+        if (x[1] > 0) { live.push(x[2]); if (live.length > POLICY.hl.maxAtOnce && (!worst || live.length > worst.n)) worst = { n: live.length, t: x[0], ids: live.slice() }; }
+        else { const k = live.indexOf(x[2]); if (k >= 0) live.splice(k, 1); }       // an end with no start before it takes nothing off the list
+      });
+      if (worst) items.push({ shot: name(sh, i), level: 'FAIL', rule: 'highlights stacked', detail: `${worst.n} highlights at once from ${worst.t.toFixed(2)} s (${worst.ids.join(', ')}): at most ${POLICY.hl.maxAtOnce}` });
+    });
   }
 
   /* ---------- trace: 30 fps camera curve + windows of scheduled non-camera motion (for gates/motion_diag.py) ---------- */
@@ -480,48 +627,138 @@
     if (sh.reveal && T && root.FOOT) { const R = root.FOOT.REVEAL; W.reveal.push([sh.t0, R.end(sh.reveal, T) + 0.1]); }
     if (sh.stream) W.stream.push([sh.stream.t0, sh.stream.t0 + sh.stream.dur + 0.25]);
     if (T && ctx.HL && ctx.HL[sh.clip]) ctx.HL[sh.clip].forEach(h => {
-      const a = T.wt(h.cue[0], h.cue[1], h.cue[2]) + (h.dt || 0); W.hl.push([a, a + 0.32]);
-      if (h.until) { const b = T.wt(h.until[0], h.until[1]); W.hl.push([b, b + 0.3]); }
-      if (h.kind === 'focus') W.focus.push([a, h.until ? T.wt(h.until[0], h.until[1]) : t1]);
+      /* an entry the lane cannot draw (no cue, no rect) is the lint's finding, not a crash here: always for the v5.3 kinds,
+         and for box / row / tag under a policy (with no policy they are traced as 5.2.6 traced them) */
+      const v53 = h && (h.kind === 'mark' || h.kind === 'line');
+      if ((v53 || (ctx.policy !== undefined && ctx.policy !== null)) && root.FOOT && root.FOOT.hlFault && root.FOOT.hlFault(h)) return;
+      if (v53 && root.FOOT && root.FOOT.hlState) {     // drawn kinds: the draw-on and the fade-out of the shot's own window
+        const st = root.FOOT.hlState(h, sh.t0, T, sh, ctx.guards || [], c ? root.FOOT.kOfClip(c) : 1280 / 1920);
+        if (st.win) { W.hl.push([+st.win.a.toFixed(3), +(st.win.a + st.draw).toFixed(3)]); W.hl.push([+(st.win.b - root.FOOT.HLK.fadeOut).toFixed(3), +st.win.b.toFixed(3)]); }
+        return;
+      }
+      const a = T.wt(h.cue[0], h.cue[1], h.cue[2]) + (h.dt || 0), pol = ctx.policy !== undefined && ctx.policy !== null;
+      /* the `until` word: its first occurrence, as 5.2.6 traced it; under a policy the occurrence the entry names
+         (until: [phase, word, n]), which is the one the lane then fades the highlight on (lib/footage.js) */
+      const b = h.until ? T.wt(h.until[0], h.until[1], pol ? h.until[2] : undefined) : null;
+      /* under a policy a box, row or tag gets no window in a shot it does not show in: neither of its two fades is scheduled
+         motion or life on screen there. That is one whose `until` word is spoken before it starts (FOOT.hlSchedule lists it
+         as reversed and the lint fails it as `highlight reversed`), and one that is on screen at no time of this shot: it
+         starts when the shot has ended, or has faded out before the shot opens (the test FOOT.hlSchedule makes shot by
+         shot; one that fails it in every shot of its clip is the lint's `highlight off shot`). With no policy both windows
+         are written as 5.2.6 wrote them. (A mark or a line that does not show has no window of its own, so the branch above
+         writes none for it.) */
+      if (pol && !v53) {
+        const end = sh.t1 === undefined ? 1e9 : sh.t1;                  // the end of the shot as FOOT.hlSchedule reads it
+        if (Array.isArray(h.until) && b < a) return;
+        if (a >= end || (h.until ? Math.min(end, b + 0.3) : end) <= sh.t0) return;
+      }
+      W.hl.push([a, a + 0.32]);
+      if (h.until) W.hl.push([b, b + 0.3]);
+      if (h.kind === 'focus') W.focus.push([a, h.until ? b : t1]);
     });
     if (sh.enter) W.seam.push([sh.t0, sh.t0 + seamDur(sh) + 0.05]);
     if (sh.focus) W.focus.push([sh.focus.t0, sh.focus.end || t1]);
     if (sh.establish) W.establish.push([sh.t0, sh.t0 + sh.establish.hold]);
     const L = ladder(sh), peak = Math.max.apply(null, spd.concat([0]));
-    return { shot: sh.name || sh.clip + '@' + (+sh.t0).toFixed(2), clip: sh.clip, kind: c ? c.kind : null, t0: +sh.t0.toFixed(3), t1: +t1.toFixed(3), seam: !!sh.seam,
+    const out = { shot: sh.name || sh.clip + '@' + (+sh.t0).toFixed(2), clip: sh.clip, kind: c ? c.kind : null, t0: +sh.t0.toFixed(3), t1: +t1.toFixed(3), seam: !!sh.seam,
       enter: sh.enter ? sh.enter.kind : null, cutAt: +seamCutAt(sh).toFixed(3), fps, samples, speed: spd, peak: +peak.toFixed(3), shape: L.shape,
       verbs: L.legs.map(l => l.verb), dwell: L.holds.map(h => h.dur), windows: W };
+    if (ctx.policy !== undefined && ctx.policy !== null) {             // what the policy gates read; a film with no policy keeps the 5.2.6 shape
+      out.staged = !!sh.staged; out.allow_push = typeof sh.allow_push === 'string' ? sh.allow_push.trim() : null;
+      out.run = sh.run === undefined ? null : sh.run; out.time_lapse = !!sh.time_lapse;
+      out.shown = +shownScale(c).toFixed(4); out.broll = !!(c && c.broll);       // x the recorded size at camera scale 1; camera footage (clips.json "broll")
+      out.scrollStops = [{ t: +sh.t0.toFixed(3), y: sh.y0 || 0 }].concat((sh.scroll || []).map(k => ({ t: +(k.t0 + k.dur).toFixed(3), y: k.y })));
+      out.fade = root.FOOT && root.FOOT.fadeOf ? root.FOOT.fadeOf(sh, c) : null;   // the page fade of the shot {top, bottom (stage px), bg}, for gates/edge_gate.py
+    }
+    return out;
+  }
+  /* the highlights a film draws, for gates/highlight_gate.py: clip-space rects, the window on the clock, the seq frame it
+     sits on, and its rects on the 1280x720 stage (through the page scroll and the camera) once it is fully drawn.
+     policy: the film's camera policy (default window.FILM_CFG.product_camera), which decides the occurrence of an `until` word */
+  function highlightLedger(SHOTS, CL, HL, T, guards, policy) {
+    const F = root.FOOT; if (!F || !F.hlSchedule || !T) return [];
+    const r3 = x => +(+x).toFixed(3);
+    return F.hlSchedule(HL, T, SHOTS, guards, CL, policy).map(function (e) {
+      const sh = e.shot >= 0 ? SHOTS[e.shot] : null, c = CL && CL[e.clip];
+      const row = { shot: sh ? (sh.name || sh.clip + '@' + (+sh.t0).toFixed(2)) : null, clip: e.clip, id: e.id, kind: e.kind, space: c && c.kind === 'page' ? 'doc' : 'source',
+        rects: e.rects, t0: r3(e.a), t1: r3(e.b) };
+      if (c) { row.k = +F.kOfClip(c).toFixed(5); row.origin = c.kind === 'page' ? [0, 0] : [c.crop[0], c.crop[1]]; row.w = c.kind === 'page' ? c.w : c.crop[2]; }
+      if (e.draw !== undefined) row.draw = r3(e.draw);
+      if (e.dropped) row.dropped = e.dropped;
+      if (e.invalid) row.invalid = true;
+      if (e.reversed) row.reversed = true;                             // its `until` word comes before its start: t1 is then earlier than t0
+      if (sh && c && !e.dropped) {
+        const tm = Math.min(e.b, e.a + Math.max(0.5, (e.draw || 0) + 0.1)), q = resolve(sh, tm), y = F.scrollAt(sh, tm);
+        row.at = r3(tm);
+        if (c.kind === 'seq') row.frame = F.seqFrameIndex(sh, c, tm);
+        row.stage = e.rects.filter(r => r.length >= 4).map(function (r) { const b = F.laneRect(c, r, y);
+          return [r3(STAGE[0] / 2 + q.s * (b[0] - q.cx)), r3(STAGE[1] / 2 + q.s * (b[1] - q.cy)), r3(b[2] * q.s), r3(b[3] * q.s)]; });
+        if (sh.staged) row.staged = true;
+      }
+      return row;
+    });
   }
 
   /* ---------- node CLI ---------- */
   function cli(argv) {
     const path = require('path'), fs = require('fs');
     const args = argv.slice(); const opt = (k, d) => { const i = args.indexOf(k); if (i < 0) return d; const v = args.splice(i, 2)[1]; return v; };
-    const outDir = opt('--out', 'out'), fps = parseInt(opt('--fps', '30'), 10); args.splice(args.indexOf('--curves'), 1);
+    const outDir = opt('--out', 'out'), fps = parseInt(opt('--fps', '30'), 10), polArg = opt('--policy'), filmArg = opt('--film'); args.splice(args.indexOf('--curves'), 1);
     const [timing, shots, clips] = args;
-    if (!timing || !shots) { console.error('usage: node camera.js --curves scenes/timing_<name>_data.js scenes/shots.js [broll/clips.js] [--out out] [--fps 30]'); process.exit(2); }
+    if (!timing || !shots) { console.error('usage: node camera.js --curves scenes/timing_<name>_data.js scenes/shots.js [broll/clips.js] [--out out] [--fps 30] [--policy locked|establish-push] [--film film.json]'); process.exit(2); }
     global.window = global; const here = __dirname;
+    /* camera policy: --policy, else film.json "product_camera". It is set before shots.js loads, so the edit can read it too. */
+    const filmPath = [filmArg, path.resolve(outDir, '..', 'film.json'), path.resolve(path.dirname(path.resolve(shots)), '..', 'film.json'), path.resolve('film.json')].filter(Boolean).find(p => fs.existsSync(p));
+    let policy = polArg;
+    if (policy === undefined && filmPath) { try { policy = JSON.parse(fs.readFileSync(filmPath, 'utf8')).product_camera; } catch (e) { /* an unreadable film.json is the build's finding, not the lint's */ } }
+    if (policy === null) policy = undefined;
+    if (policy !== undefined) global.FILM_CFG = Object.assign({}, global.FILM_CFG, { product_camera: policy });
+    /* guard windows: the seams the build planned (out/timeline.json, written by export_timeline.js just before this runs) */
+    let guards = [];
+    if (policy !== undefined) {
+      try { const TLJ = JSON.parse(fs.readFileSync(path.resolve(outDir, 'timeline.json'), 'utf8'));
+        guards = (TLJ.seams || []).filter(w => w && typeof w.t0 === 'number' && typeof w.t1 === 'number').map(w => [w.t0, w.t1])
+          .concat((TLJ.glSeams || []).filter(g => g && typeof g.at === 'number' && typeof g.dur === 'number').map(g => [g.at, +(g.at + g.dur).toFixed(3)]));
+      } catch (e) { /* no timeline yet: no guard windows */ }
+      guards.sort((a, b) => a[0] - b[0]);
+    }
     require(path.resolve(here, 'grammar.js'));
     global.TX = require(path.resolve(here, 'timeline.js')).load(timing);
     require(path.resolve(here, 'footage.js'));
     if (clips && fs.existsSync(clips)) require(path.resolve(clips));
     require(path.resolve(shots));
     const F = global.FILM || {}, SH = global.SHOTS || [], CL = global.CLIPS || {}, HL = global.HL || {};
+    if (policy !== undefined) {
+      /* camera footage is declared in clips.json ("broll": true); broll/clips.js does not carry the flag, so it is read here */
+      try {
+        const cj = [path.resolve(outDir, '..', 'clips.json'), path.resolve(path.dirname(path.resolve(shots)), '..', 'clips.json'), path.resolve('clips.json')].find(p => fs.existsSync(p));
+        const rows = cj ? JSON.parse(fs.readFileSync(cj, 'utf8')) : [];
+        (Array.isArray(rows) ? rows : []).forEach(c => { if (c && c.broll === true && CL[c.name] && CL[c.name].broll === undefined) CL[c.name].broll = true; });
+      } catch (e) { /* no readable clips.json: every clip is taken for a product screen */ }
+    }
     const cuts = [F.openEnd, F.close].concat(SH.filter(s => !s.seam).map(s => s.t0)).filter(x => typeof x === 'number');
-    const curves = SH.map(sh => trace(sh, { T: global.TX, CL, HL, fps }));
-    const L = lint(SH, { cuts });
+    const curves = SH.map(sh => trace(sh, policy === undefined ? { T: global.TX, CL, HL, fps } : { T: global.TX, CL, HL, fps, policy, guards }));
+    const L = lint(SH, policy === undefined ? { cuts } : { cuts, policy, T: global.TX, HL, CL, guards });
     const budgets = SH.map(sh => Object.assign({ shot: sh.name || sh.clip + '@' + (+sh.t0).toFixed(2), clip: sh.clip, sourceWidth: sourceWidth(CL[sh.clip]) }, budget(sh, CL[sh.clip])));
     const seqs = SH.filter(sh => CL[sh.clip] && CL[sh.clip].kind === 'seq').map(sh => Object.assign({ shot: sh.name || sh.clip + '@' + (+sh.t0).toFixed(2), clip: sh.clip, t0: sh.t0, t1: sh.t1 }, seqSchedule(sh, CL[sh.clip], fps)));
     const ladders = SH.map((sh, i) => Object.assign({ shot: sh.name || sh.clip + '@' + (+sh.t0).toFixed(2), t0: sh.t0, t1: sh.t1 }, ladder(sh)));
     // recreated overlays that move inside the footage act (lower thirds: fade in 0.3 s, fade out 0.35 s) are not footage motion
     const acts = (F.acts || []).filter(a => typeof a.t0 === 'number').map(a => [[a.t0 + 0.3, a.t0 + 0.65], [a.t0 + 3.4, a.t0 + 3.85]]).flat();
     fs.mkdirSync(path.resolve(outDir), { recursive: true });
-    fs.writeFileSync(path.resolve(outDir, 'camera_curves.json'), JSON.stringify({ fps, total: global.TX.total, openEnd: F.openEnd, close: F.close, cuts, allow: acts, shots: curves }, null, 1));
-    fs.writeFileSync(path.resolve(outDir, 'camera_report.json'), JSON.stringify({ fps, rules: RULES, ladders, lint: L, budget: budgets, seqs, cuts }, null, 1));
+    const curvesDoc = { fps, total: global.TX.total, openEnd: F.openEnd, close: F.close, cuts, allow: acts, shots: curves };
+    const reportDoc = { fps, rules: RULES, ladders, lint: L, budget: budgets, seqs, cuts };
+    if (policy !== undefined) {                                        // a film with no policy writes the two files exactly as 5.2.6 did
+      curvesDoc.policy = policy;
+      reportDoc.policy = { name: policy, rules: POLICY, allowed: L.allowed || [], runs: runsOf(SH).filter(r => r.length > 1).map(r => r.map(i => curves[i].shot)), guards };
+      reportDoc.highlights = highlightLedger(SH, CL, HL, global.TX, guards, policy);
+    }
+    fs.writeFileSync(path.resolve(outDir, 'camera_curves.json'), JSON.stringify(curvesDoc, null, 1));
+    fs.writeFileSync(path.resolve(outDir, 'camera_report.json'), JSON.stringify(reportDoc, null, 1));
     const pad = (s, n) => String(s).padEnd(n);
     console.log(pad('shot', 18) + pad('verbs', 34) + pad('peak px/f', 11) + pad('dwell s', 16) + 'upsample');
     curves.forEach((c, i) => console.log(pad(c.shot, 18) + pad(c.verbs.join(',') || 'flat', 34) + pad(c.peak, 11) + pad(c.dwell.map(d => d.toFixed(1)).join(','), 16) + budgets[i].upsample + ' ' + budgets[i].level));
     L.items.forEach(x => console.log(`  ${x.level}  ${x.shot}  ${x.rule}: ${x.detail}`));
+    if (policy !== undefined) console.log(`camera policy ${policy}${filmPath && polArg === undefined ? ' (' + path.basename(filmPath) + ')' : ''} | ${(L.allowed || []).length} allowed push | ${reportDoc.highlights.length} highlights | ${guards.length} guard windows`);
     const bad = budgets.filter(b => b.level === 'fail' || b.headroomFails.length);
     console.log(`${curves.length} shots -> ${outDir}/camera_curves.json, ${outDir}/camera_report.json | lint ${L.fails} FAIL ${L.warns} WARN | budget ${bad.length} over`);
     process.exit(L.fails || bad.length ? 1 : 0);
@@ -548,10 +785,205 @@
     const pz = clampPose({ s: 2, cx: 0, cy: 0 }); if (pz.cx !== 320 || pz.cy !== 180) fails.push('clampPose');
     if (!near(nudge(1), 1) || nudge(0) !== 0 || whipBlur(1, 18) !== 0) fails.push('whip curve ends');
     const lu = lint([{ t0: 0, t1: 6, moves: [{ t0: 1, dur: 1, s: 1.3, c: [640, 360], ease: 'power4.inOut' }] }]); if (lu.items.some(x => x.rule === 'unknown ease')) fails.push('lint rejects a grammar-table GSAP ease');
-    return { ok: !fails.length, fails, eases: Object.keys(EASE_GSAP).length, footageMax: RULES.idle.footageMax, footage: RULES.idle.footage };
+    const pol = selftestPolicy(); pol.fails.forEach(f => fails.push(f));
+    return { ok: !fails.length, fails, eases: Object.keys(EASE_GSAP).length, footageMax: RULES.idle.footageMax, footage: RULES.idle.footage, policyChecks: pol.checks };
+  }
+  /* camera policy (v5.3): every rule on a shot that must trigger it and on one that must not; no policy = the 5.2.6 lint */
+  function selftestPolicy() {
+    const fails = []; let n = 0;
+    const ok = (c, m) => { n++; if (!c) fails.push('policy: ' + m); };
+    if (!root.FOOT && typeof require === 'function') { try { require('./footage.js'); } catch (e) { /* the checks below say so */ } }
+    const F = root.FOOT; ok(F && F.hlSchedule, 'lib/footage.js (v5.3) not beside camera.js'); if (!F || !F.hlSchedule) return { fails, checks: n };
+    const C = [640, 360], full = shots => F.fullscreen(shots, {});
+    const failsOf = L => L.items.filter(x => x.level === 'FAIL').map(x => x.rule).sort().join(','), warnsOf = L => L.items.filter(x => x.level === 'WARN').map(x => x.rule).sort().join(',');
+    const pumpy = () => ({ t0: 0, t1: 20, clip: 'a', moves: [1, 4, 7, 10, 13, 16].map((t, j) => ({ t0: t, dur: 1, s: j % 2 ? 1 : 1.5, c: C })) });
+    /* no policy: the lint, the trace and RULES are what 5.2.6 had, even for a zoom pump and a staged, drifting shot */
+    ok(JSON.stringify(lint([pumpy(), { t0: 20, t1: 22, clip: 'a', staged: true, drift: 0.01, establish: { hold: 0.9, dur: 1.2 }, allow_push: true, run: 'x' }])) === '{"items":[],"fails":0,"warns":0}', 'no policy: the lint result changed');
+    ok(JSON.stringify(Object.keys(trace({ t0: 0, t1: 1, clip: 'a', staged: true }, {}))) === '["shot","clip","kind","t0","t1","seam","enter","cutAt","fps","samples","speed","peak","shape","verbs","dwell","windows"]', 'no policy: the trace gained keys');
+    ok(Object.keys(RULES).join(',') === 'punch,zoom,headroom,budget,whip,zoomThrough,connector,focus,dolly,idle,hit,streak,seams,onion', 'RULES changed (the legacy report dumps it)');
+    ok(policyOf({}) === undefined && policyOf({ policy: null }) === undefined && policyOf({ policy: 'locked' }) === 'locked', 'policyOf');
+    /* locked: an honest film (whole screen, scale 1, a scroll that ends in time) has nothing to report */
+    const flat = () => ({ t0: 0, t1: 8, clip: 'a' }), page = () => ({ t0: 8, t1: 12, clip: 'b', s0: 1, c0: C, y0: 0, scroll: [{ t0: 9, dur: 1, y: 600 }] });
+    let L = lint([flat(), page()], { policy: 'locked' });
+    ok(L.items.length === 0 && L.policy === 'locked' && L.allowed.length === 0, 'locked: an honest film is flagged ' + JSON.stringify(L.items));
+    const one = (sh, want, msg, o) => { const r = lint([sh], Object.assign({ policy: 'locked' }, o || {})); ok(failsOf(r) === want, 'locked: ' + msg + ' -> [' + failsOf(r) + ']'); return r; };
+    one({ t0: 0, t1: 8, clip: 'a', s0: 1.15, c0: [700, 380] }, 'locked start', 'a framed start');
+    one({ t0: 0, t1: 8, clip: 'a', s0: 1.002, c0: C }, '', 'scale 1.002 is inside the 0.003 tolerance');
+    one(full([{ t0: 0, t1: 8, clip: 'a', s0: 1.3, c0: C, establish: { hold: 0.9, dur: 1.2 } }])[0], 'locked establish', 'an establishing push (reported once)');
+    one({ t0: 0, t1: 8, clip: 'a', moves: [{ t0: 2, dur: 1, s: 1.2, c: C }] }, 'locked move', 'a push');
+    one({ t0: 0, t1: 8, clip: 'a', s0: 1.2, c0: C, moves: [{ t0: 2, dur: 1, s: 1, c: C }] }, 'locked move,locked start', 'a framed start that pulls back');
+    L = one({ t0: 0, t1: 8, clip: 'a', moves: [{ t0: 2, dur: 4, s: 1.018, c: C }] }, 'locked move', 'a 1.8 % push over 4 s, too slow to earn a verb');
+    ok(/slow move to x1\.018/.test(L.items[0].detail), 'locked: the slow push is named with its scale: ' + L.items[0].detail);
+    one({ t0: 0, t1: 8, clip: 'a', moves: [{ t0: 2, dur: 2, s: 1.004, c: C }] }, 'locked move', 'a move to x1.004, outside the tolerance');
+    one({ t0: 0, t1: 8, clip: 'a', moves: [{ t0: 2, dur: 2, s: 1.002, c: C }] }, '', 'a move to x1.002 is inside the tolerance');
+    /* locked: the clip itself is the whole recorded screen (a 1920 px recording) */
+    const CLc = { whole: { kind: 'still', crop: [0, 0, 1920, 1080] }, part: { kind: 'still', crop: [320, 180, 1280, 720] }, bare: { kind: 'page', w: 1200, h: 3000, band: [360, 100, 1200, 900] },
+      framed: { kind: 'page', w: 1400, h: 2420, band: [480, 150, 1400, 900], chrome: 3 }, harbour: { kind: 'seq', frames: 90, fps: 30, crop: [240, 135, 1440, 810], broll: true } };
+    const crop = (clip, want, msg, more, policy) => { const r = lint([Object.assign({ t0: 0, t1: 8, clip }, more || {})], { policy: policy || 'locked', CL: CLc }); ok(failsOf(r) === want, 'locked crop: ' + msg + ' -> [' + failsOf(r) + ']'); return r; };
+    crop('whole', '', 'the whole frame'); crop('framed', '', 'a page inside its chrome');
+    L = crop('part', 'locked crop', 'a still cut to a 1280 px crop');
+    ok(/1280 px wide part of the recording, drawn x1\.500/.test(L.items[0].detail), 'locked crop: the finding gives the crop and the scale: ' + L.items[0].detail);
+    L = crop('bare', 'locked crop', 'a page drawn without its chrome');
+    ok(/without its chrome, x1\.600/.test(L.items[0].detail), 'locked crop: a bare page is told to add its chrome: ' + L.items[0].detail);
+    crop('harbour', '', 'camera footage (clips.json "broll": true) may be cropped');
+    crop('part', '', 'allow_push exempts the framing a crop is', { allow_push: 'the owner asked to see this panel closer' });
+    crop('part', '', 'an establish-push film may show a part of the screen', null, 'establish-push');
+    ok(shownScale(CLc.whole) === 1 && shownScale(CLc.part) === 1.5 && shownScale(CLc.framed) === 1 && shownScale(undefined) === 1 && shownScale({ kind: 'still' }) === 1, 'shownScale');
+    one({ t0: 0, t1: 8, clip: 'a', drift: 0.01 }, 'locked drift', 'drift');
+    one({ t0: 0, t1: 8, clip: 'a', idle: {} }, 'locked idle', 'idle');
+    one({ t0: 0, t1: 8, clip: 'a', staged: true }, 'locked staging', 'staging');
+    one({ t0: 0, t1: 8, clip: 'a', enter: { kind: 'zoomthrough' } }, 'locked entry', 'an entry accent');
+    /* locked: allow_push exempts the push, is listed, needs a reason, is capped at two, and follows the pump rules */
+    const push = why => Object.assign(full([{ t0: 0, t1: 8, clip: 'a', s0: 1.6, c0: [900, 300], establish: { hold: 1.0, dur: 1.2 } }])[0], why === undefined ? {} : { allow_push: why });
+    L = one(push('the owner asked to see the run log closer'), '', 'an allowed push');
+    ok(L.allowed.length === 1 && L.allowed[0].reason === 'the owner asked to see the run log closer' && L.items.filter(x => x.level === 'NOTE' && x.rule === 'allowed push').length === 1 && L.fails === 0 && L.warns === 0, 'locked: an allowed push is listed as a NOTE and not counted');
+    one(push(true), 'allow_push reason,locked establish', 'allow_push: true is not a reason');
+    one(push('ok'), 'allow_push reason,locked establish', 'a three-letter reason');
+    one(push('........'), 'allow_push reason,locked establish', 'eight dots are not words');
+    ok(reasonOf('  the owner asked  ') === 'the owner asked' && reasonOf('12345678') === '' && reasonOf(12345678) === '' && reasonOf('\u00dcbersicht gr\u00f6\u00dfer') !== '', 'reasonOf: at least 8 characters with a letter, in any script');
+    one(Object.assign(push('the owner asked to see the run log closer'), { staged: true, drift: 0.01 }), 'locked drift,locked staging', 'allow_push does not allow staging or drift');
+    one(Object.assign(push('the owner asked to see the run log closer'), { moves: push().moves.concat([{ t0: 4, dur: 1, s: 1.8, c: C, abs: true }, { t0: 6, dur: 1, s: 1.9, c: C, abs: true }]) }), 'one move', 'an allowed push still gets one establish plus one move');
+    const three = [0, 8, 16].map(t => Object.assign(push('the owner asked for this panel'), { t0: t, t1: t + 8, clip: 'c' + t, moves: [{ t0: t + 1, dur: 1.2, s: 1.6, c: [900, 300], ease: 'io' }] }));
+    ok(failsOf(lint(three, { policy: 'locked' })) === 'allowed pushes' && failsOf(lint(three.slice(0, 2), { policy: 'locked' })) === '', 'locked: three allowed pushes fail, two pass');
+    /* establish-push: the zoom-pump rules */
+    const est = (t0, t1, clip, more) => Object.assign(full([{ t0, t1, clip, s0: 1.4, c0: [700, 300], establish: { hold: 0.9, dur: 1.2 } }])[0], more || {});
+    const framed = (t0, t1, clip, more) => Object.assign({ t0, t1, clip, s0: 1.4, c0: [700, 300] }, more || {});
+    const ep = (shots, want, msg) => { const r = lint(shots, { policy: 'establish-push' }); ok(failsOf(r) === want, 'establish-push: ' + msg + ' -> [' + failsOf(r) + ']'); };
+    ep([est(0, 10, 'a', {}), framed(10, 18, 'a', { moves: [{ t0: 13, dur: 1, s: 1.7, c: [760, 300] }] }), est(18.4, 26, 'b')], '', 'an honest edit (establish + one move; a run whose first shot establishes)');
+    ep([Object.assign(est(0, 10, 'a'), { moves: est(0, 10, 'a').moves.concat([{ t0: 4, dur: 1, s: 1.7, c: C, abs: true }]) })], '', 'establish plus one move');
+    ep([Object.assign(est(0, 12, 'a'), { moves: est(0, 12, 'a').moves.concat([{ t0: 4, dur: 1, s: 1.7, c: C, abs: true }, { t0: 7, dur: 1, s: 1.9, c: C, abs: true }]) })], 'one move', 'establish plus two moves');
+    ep([{ t0: 0, t1: 10, clip: 'a', moves: [{ t0: 1, dur: 1, s: 1.3, c: C }, { t0: 4, dur: 1, s: 1.6, c: C }] }], '', 'the whole screen, a push written by hand, one more move: the first push is the establish');
+    ep([{ t0: 0, t1: 12, clip: 'a', moves: [{ t0: 1, dur: 1, s: 1.3, c: C }, { t0: 4, dur: 1, s: 1.6, c: C }, { t0: 8, dur: 1, s: 1.9, c: C }] }], 'one move', 'an establish by hand plus two moves');
+    ep([{ t0: 0, t1: 10, clip: 'a', s0: 1.3, c0: C, moves: [{ t0: 1, dur: 1, s: 1.5, c: C }, { t0: 4, dur: 1, s: 1.7, c: C }] }], 'one move', 'two moves on a shot that opens framed');
+    ep([{ t0: 0, t1: 10, clip: 'a', moves: [{ t0: 1, dur: 1, s: 1.3, c: C }] }], '', 'one move, no establish');
+    const hand = (t0, t1, clip) => ({ t0, t1, clip, moves: [{ t0: t0 + 0.9, dur: 1.2, s: 1.5, c: [700, 300] }] });
+    ep([hand(0, 8, 'a'), hand(8, 16, 'a'), hand(16, 24, 'a')], 'run establish,run establish', 'every shot of a run goes back to the whole screen and pushes in again, written by hand');
+    ep([{ t0: 0, t1: 8, clip: 'a' }, hand(8, 16, 'a')], '', 'a run that has only held the whole screen may push in on its second shot');
+    ep([hand(0, 8, 'a'), framed(8, 16, 'a', { moves: [{ t0: 10, dur: 1, s: 1.7, c: [760, 300] }] })], '', 'after an establish by hand the next shot opens framed and makes its one move');
+    ep([Object.assign(est(0, 10, 'a'), { moves: est(0, 10, 'a').moves.concat([{ t0: 5, dur: 1, s: 1, c: C, abs: true }]) })], 'scale reversal', 'push in, then pull back');
+    ep([{ t0: 0, t1: 10, clip: 'a', s0: 1.5, c0: C, moves: [{ t0: 3, dur: 1, s: 1.5, c: [800, 360] }] }], '', 'a pan is not a reversal');
+    ep([{ t0: 0, t1: 2.2, clip: 'a', s0: 1.15, c0: [720, 400], moves: [{ t0: 0.5, dur: 0.8, s: 1, c: C }] }], 'short shot move', 'a move on a 2.2 s shot');
+    ep([{ t0: 0, t1: 2.2, clip: 'a', s0: 1.15, c0: [720, 400] }, { t0: 2.2, t1: 5.2, clip: 'b', moves: [{ t0: 3.2, dur: 1, s: 1.3, c: C }] }], '', 'a held 2.2 s shot, and a move on a 3.0 s shot');
+    ep([est(0, 8, 'a'), est(8, 16, 'a')], 'run establish', 'the same clip establishes twice in a row');
+    ep([est(0, 8, 'a'), est(10, 18, 'a')], '', 'the same clip after a 2 s card is a new run');
+    ep([est(0, 8, 'a', { run: 'console' }), est(8.3, 16, 'b', { run: 'console' })], 'run establish', 'two clips of one declared surface');
+    ep([est(0, 8, 'a', { run: 'list' }), est(8, 16, 'a', { run: 'detail' })], '', 'different run ids on one clip are different surfaces');
+    ep([pumpy()], 'one move,scale reversal', 'a zoom pump');
+    ok(JSON.stringify(runsOf([est(0, 8, 'a'), framed(8, 12, 'a'), est(12, 20, 'b'), est(22, 30, 'b')])) === '[[0,1],[2],[3]]', 'runsOf');
+    ok(failsOf(lint([flat()], { policy: 'lock' })) === 'camera policy', 'an unknown policy name fails');
+    /* page scroll */
+    ok(failsOf(lint([{ t0: 8, t1: 12, clip: 'b', scroll: [{ t0: 11.5, dur: 1, y: 600 }] }], { policy: 'locked' })) === 'scroll across cut', 'a scroll still running at the cut');
+    L = lint([{ t0: 8, t1: 12, clip: 'b', scroll: [{ t0: 9, dur: 0.3, y: 900 }] }], { policy: 'establish-push' });
+    ok(failsOf(L) === '' && warnsOf(L) === 'scroll fast', 'a 3000 px/s scroll warns');
+    ok(failsOf(lint([{ t0: 8, t1: 12, clip: 'b', scroll: [], scrollPlan: { issues: ['stop 1: too far'] } }])) === 'scroll plan', 'a scroll plan issue fails with or without a policy');
+    /* time_lapse: a wait played fast is declared; the key means nothing on a still */
+    const CLq = { a: { kind: 'seq', frames: 300, fps: 30, crop: [0, 0, 1920, 1080] }, b: { kind: 'still', crop: [0, 0, 1920, 1080] } };
+    const lapse = (sh, want, msg) => { const r = lint([sh], { policy: 'locked', CL: CLq }); ok(warnsOf(r) === want && failsOf(r) === '', 'time lapse: ' + msg + ' -> [' + warnsOf(r) + '] [' + failsOf(r) + ']'); };
+    lapse({ t0: 0, t1: 4, clip: 'a', play: { at: 0, rate: 6 } }, 'time lapse', 'x6 playback with no declaration');
+    lapse({ t0: 0, t1: 4, clip: 'a', play: { at: 0, rate: 6 }, time_lapse: true }, '', 'x6 playback, declared');
+    lapse({ t0: 0, t1: 4, clip: 'a', play: { at: 0, rate: 1.4 } }, '', 'x1.4 needs no declaration');
+    lapse({ t0: 0, t1: 4, clip: 'b', time_lapse: true }, 'time lapse', 'time_lapse on a still');
+    lapse({ t0: 0, t1: 4, clip: 'a', time_lapse: 'yes' }, 'time lapse', 'a value that is not true or false');
+    /* highlights: at most two at once, none that never shows; tags and back-to-back highlights are fine */
+    const T = { wt: (ph, w) => ({ s: 0, a: 1, b: 1.5, c: 2, d: 6, e: 7.9, z: 40 }[w]) };
+    const h1 = { id: 'h1', kind: 'mark', r: [300, 300, 600, 30], cue: ['p', 'a'], until: ['p', 'd'] }, h2 = { id: 'h2', kind: 'box', r: [300, 340, 600, 30], cue: ['p', 'b'], until: ['p', 'd'] };
+    const h3 = { id: 'h3', kind: 'mark', r: [300, 380, 600, 30], cue: ['p', 'c'] }, h4 = { id: 'h4', kind: 'line', r: [300, 420, 600, 30], cue: ['p', 'd'] }, tg = { id: 'tg', kind: 'tag', r: [300, 460], label: 'x', cue: ['p', 'a'] };
+    const hl = (list, want, wantW, msg, guards) => { const r = lint([flat()], { policy: 'locked', T, HL: { a: list }, CL: { a: { kind: 'still', crop: [0, 0, 1920, 1080] } }, guards }); ok(failsOf(r) === want && warnsOf(r) === wantW, 'highlights: ' + msg + ' -> [' + failsOf(r) + '] [' + warnsOf(r) + ']'); };
+    hl([h1, h2, tg], '', '', 'two highlights and a tag');
+    hl([h1, h2, h3], 'highlights stacked', '', 'three at once');
+    hl([h1, h2, h4], '', '', 'one ends as the next starts');
+    hl([{ id: 'x', kind: 'mark', r: [0, 0, 9, 9], cue: ['p', 'e'] }], 'highlight dropped', '', 'a mark 0.1 s before the cut');
+    hl([{ id: 'x', kind: 'mark', r: [0, 0, 9, 9], cue: ['p', 'a'], until: ['p', 'b'] }], 'highlight dropped', '', 'a mark swallowed by a guard window', [[1.1, 1.45]]);
+    hl([{ id: 'x', kind: 'mark', r: [0, 0, 9, 9], cue: ['p', 'a'], until: ['p', 'd'] }], '', '', 'a mark trimmed by a guard window still shows', [[5.5, 6.2]]);
+    hl([{ id: 'x', kind: 'box', r: [0, 0, 9, 9], cue: ['p', 'z'] }], '', 'highlight off shot', 'a cue spoken after the last shot of the clip');
+    hl([{ id: 'x', kind: 'mark', r: [0, 0, 300, 20], cue: ['p', 's'], dt: -0.15, until: ['p', 'c'] }], '', '', 'a mark that leads the first word of its shot by 0.15 s');
+    hl([{ id: 'x', kind: 'box', r: [0, 0, 9, 9] }], 'highlight invalid', '', 'a box with no cue (the lane would throw on it)');
+    hl([{ id: 'x', kind: 'mark', cue: ['p', 'a'] }], 'highlight invalid', '', 'a mark with no rect');
+    hl([{ id: 'x', kind: 'mark', r: [0, 0, 0, 20], cue: ['p', 'a'] }], 'highlight invalid', '', 'a mark with no width');
+    hl([{ id: 'x', kind: 'mark', r: [0, 0, 300, 20], cue: ['p', 'a'], until: ['p', 'b'] }, { id: 'x', kind: 'mark', r: [0, 40, 300, 20], cue: ['p', 'c'] }], 'highlight invalid', '', 'two highlights of one clip with the same id');
+    /* a highlight whose `until` word is spoken before it starts: an error of its own, and not one of the highlights on screen.
+       rvS ends at 0 s and starts at 2 s, while h1 and h2 are up; rvE ends at 1 s and starts at 7.9 s, after the three have gone */
+    const rvS = { id: 'rv', kind: 'box', r: [300, 500, 600, 30], cue: ['p', 'c'], until: ['p', 's'] }, rvE = { id: 'rv', kind: 'box', r: [300, 500, 600, 30], cue: ['p', 'e'], until: ['p', 'a'] };
+    hl([Object.assign({}, rvS, { kind: 'mark' })], 'highlight reversed', '', 'a mark whose `until` word is spoken before its cue (its own rule, not "highlight dropped")');
+    hl([rvS], 'highlight reversed', '', 'a box whose `until` word is spoken before its cue');
+    hl([h1, h2, rvS], 'highlight reversed', '', 'two highlights and a reversed box: the box is not counted as a third');
+    hl([h1, h2, h3, rvE], 'highlight reversed,highlights stacked', '', 'three at once are still found beside a reversed box');
+    hl([{ id: 'x', kind: 'tag', r: [300, 460], label: 'x', cue: ['p', 'z'], until: ['p', 'a'] }], 'highlight reversed', '', 'a reversed tag whose cue is spoken after the last shot of its clip (an error, not "off shot")');
+    hl([{ id: 'x', kind: 'box', r: [0, 0, 9, 9], cue: ['p', 'a'], until: ['p', 'a'] }], '', '', 'a box that ends on its own cue word is not reversed');
+    L = lint([flat()], { policy: 'locked', T, HL: { a: [rvS] }, CL: { a: { kind: 'still', crop: [0, 0, 1920, 1080] } } });
+    ok(L.items.length === 1 && L.items[0].shot === 'a@0.00#0' && L.items[0].detail === "'rv' (box) on clip a: it ends before it starts: its `until` word (p, s) ends it at 0.00 s and its cue starts it at 2.00 s",
+      'highlights: the reversed finding names the shot and both moments: ' + JSON.stringify(L.items));
+    let threw = null;
+    try { trace(flat(), { T, HL: { a: [{ id: 'x', kind: 'mark', cue: ['p', 'a'] }, { id: 'y', kind: 'box', r: [0, 0, 9, 9] }] }, CL: { a: { kind: 'still', crop: [0, 0, 1920, 1080] } }, policy: 'locked' }); } catch (e) { threw = e; }
+    ok(!threw, 'trace: an entry the lane cannot draw is left to the lint, it does not throw: ' + (threw && threw.message));
+    ok(JSON.stringify(lint([flat()], { T, HL: { a: [h1, h2, h3] } })) === '{"items":[],"fails":0,"warns":0}', 'no policy: highlights are not linted');
+    /* what the gates read */
+    const tr = trace(Object.assign(page(), { allow_push: ' the owner asked for it ', run: 'console', time_lapse: true }), { policy: 'locked' });
+    ok(tr.staged === false && tr.allow_push === 'the owner asked for it' && tr.run === 'console' && tr.time_lapse === true && JSON.stringify(tr.scrollStops) === '[{"t":8,"y":0},{"t":10,"y":600}]', 'trace: policy keys ' + JSON.stringify([tr.staged, tr.allow_push, tr.run, tr.time_lapse, tr.scrollStops]));
+    /* the page fade of a shot rides along under a policy (gates/edge_gate.py measures it); null when the shot has none */
+    const trF = trace({ t0: 8, t1: 12, clip: 'framed', y0: 760, fade: { top: 32, bottom: 24 } }, { policy: 'locked', CL: CLc });
+    const trW = trace(F.withScroll({ t0: 8, t1: 12, clip: 'framed', y0: 0 }, [{ y: 760, at: 10 }], { CL: CLc }), { policy: 'establish-push', CL: CLc });
+    ok(JSON.stringify(trF.fade) === '{"top":32,"bottom":24,"bg":"#fff"}' && JSON.stringify(trW.fade) === '{"top":32,"bottom":32,"bg":"#fff"}' && tr.fade === null
+      && trace({ t0: 0, t1: 2, clip: 'whole', fade: { top: 32 } }, { policy: 'locked', CL: CLc }).fade === null && !('fade' in trace({ t0: 8, t1: 12, clip: 'framed', y0: 760, fade: { top: 32 } }, { CL: CLc })),
+      'trace: the page fade of a shot, written by hand or by FOOT.withScroll, is carried under a policy and only there: ' + JSON.stringify([trF.fade, trW.fade, tr.fade]));
+    const trC = trace({ t0: 0, t1: 2, clip: 'part' }, { policy: 'locked', CL: CLc }), trB = trace({ t0: 0, t1: 2, clip: 'harbour' }, { policy: 'locked', CL: CLc });
+    ok(tr.shown === 1 && tr.broll === false && trC.shown === 1.5 && trC.broll === false && trB.shown === 1.3333 && trB.broll === true, 'trace: how large the clip is drawn, and whether it is camera footage ' + JSON.stringify([tr.shown, trC.shown, trB.shown, trB.broll]));
+    const CLs = { a: { kind: 'still', crop: [0, 0, 1920, 1080] } };
+    ok(JSON.stringify(trace(flat(), { T, HL: { a: [h1, h2] }, CL: CLs, policy: 'locked' }).windows.hl) === '[[1,1.4],[5.75,6],[1.5,1.82],[6,6.3]]', 'trace: a mark schedules its draw-on and its fade-out ' + JSON.stringify(trace(flat(), { T, HL: { a: [h1, h2] }, CL: CLs, policy: 'locked' }).windows.hl));
+    /* the occurrence of an `until` word on a box ('x' is spoken at 3 s and again at 5 s): the first one with no policy, as
+       5.2.6 traced it; the one the entry names under a policy, in the trace and in the ledger the gates read */
+    const T2 = { wt: (ph, w, k) => (w === 'x' ? (k === 2 ? 5 : 3) : T.wt(ph, w)) };
+    const hu = { id: 'hu', kind: 'box', r: [300, 340, 600, 30], cue: ['p', 'a'], until: ['p', 'x', 2] };
+    const hlOf = o => JSON.stringify(trace(flat(), Object.assign({ T: T2, HL: { a: [hu] }, CL: CLs }, o)).windows.hl);
+    ok(hlOf({}) === '[[1,1.32],[3,3.3]]' && hlOf({ policy: null }) === '[[1,1.32],[3,3.3]]' && hlOf({ policy: 'locked' }) === '[[1,1.32],[5,5.3]]' && hlOf({ policy: 'establish-push' }) === '[[1,1.32],[5,5.3]]',
+      'trace: a box fades out on the first occurrence of its `until` word with no policy and on the named one under a policy ' + hlOf({}) + ' ' + hlOf({ policy: 'locked' }));
+    const ledU = pol => highlightLedger([flat()], CLs, { a: [hu] }, T2, [], pol)[0].t1;
+    ok(ledU('locked') === 5.3 && ledU(null) === 3.3, 'highlightLedger: the end of a box follows the same occurrence ' + JSON.stringify([ledU('locked'), ledU(null)]));
+    const led = highlightLedger([flat()], CLs, { a: [h1, tg, { id: 'x', kind: 'mark', r: [0, 0, 9, 9], cue: ['p', 'e'] }] }, T, []);
+    ok(led.length === 3 && led[0].shot === 'a@0.00' && led[0].space === 'source' && JSON.stringify(led[0].stage) === '[[200,200,400,20]]' && led[0].t0 === 1 && led[0].t1 === 6 && led[0].draw === 0.4 && led[0].at === 1.5 && led[1].stage.length === 0 && /under 0.2 s/.test(led[2].dropped) && led[2].stage === undefined,
+      'highlightLedger: ' + JSON.stringify(led));
+    const pg = { kind: 'page', w: 1400, h: 2420, band: [480, 150, 1400, 900], chrome: 3, offsets: [0] };
+    const ledP = highlightLedger([{ t0: 0, t1: 8, clip: 'a', y0: 0, scroll: [{ t0: 0.2, dur: 0.6, y: 760 }] }], { a: pg }, { a: [Object.assign({}, h1, { r: [16, 1030, 400, 26] })] }, T, []);
+    ok(ledP[0].space === 'doc' && Math.abs(ledP[0].stage[0][1] - (150 + 1030 - 760) * 1280 / 1920) < 0.01 && Math.abs(ledP[0].stage[0][0] - 496 * 1280 / 1920) < 0.01, 'highlightLedger: a page highlight follows the scroll ' + JSON.stringify(ledP[0].stage));
+    const ledR = highlightLedger([flat()], CLs, { a: [rvS] }, T, [], 'locked');
+    ok(ledR.length === 1 && ledR[0].reversed === true && ledR[0].invalid === true && ledR[0].shot === 'a@0.00' && ledR[0].t0 === 2 && ledR[0].t1 === 0 && /ends before it starts/.test(ledR[0].dropped) && ledR[0].stage === undefined,
+      'highlightLedger: a reversed highlight is listed with its flag, its two moments and no stage rect: ' + JSON.stringify(ledR));
+    /* the trace of a highlight that never shows: no window under a policy (gates/motion_diag.py reads windows.hl as scheduled
+       motion, the freeze rule of the QA runner as life on screen); with no policy the two fades, as 5.2.6 traced them. That
+       is the reversed one, and a box, row or tag that is on screen at no time of the shot: its cue is spoken after the shot
+       has ended (offL, at 40 s), or it has faded out before the shot opens (offE is gone at 2.3 s; the shot `late` opens at
+       8 s). One that is still fading when its shot opens (`mid` opens at 6.2 s, `upto` fades from 6 s) keeps both fades. */
+    const hlR = (list, o, sh) => JSON.stringify(trace(sh || flat(), Object.assign({ T, HL: { a: list }, CL: CLs }, o)).windows.hl);
+    const rvRow = Object.assign({}, rvS, { kind: 'row' }), rvTag = { id: 'rv', kind: 'tag', r: [300, 500], label: 'x', cue: ['p', 'c'], until: ['p', 's'] }, rvMark = Object.assign({}, rvS, { kind: 'mark' });
+    const offL = k => ({ id: 'x', kind: k, r: k === 'tag' ? [300, 460] : [0, 0, 9, 9], label: 'x', cue: ['p', 'z'] }), offE = { id: 'x', kind: 'box', r: [0, 0, 9, 9], cue: ['p', 'a'], until: ['p', 'c'] };
+    const upto = { id: 'x', kind: 'box', r: [0, 0, 9, 9], cue: ['p', 'a'], until: ['p', 'd'] }, late = { t0: 8, t1: 12, clip: 'a' }, mid = { t0: 6.2, t1: 12, clip: 'a' };
+    const revOk = ['locked', 'establish-push'].every(p => [rvS, rvRow, rvTag, rvMark].every(h => hlR([h], { policy: p }) === '[]')) && hlR([h2, rvS], { policy: 'locked' }) === '[[1.5,1.82],[6,6.3]]'
+      && hlR([{ id: 'x', kind: 'box', r: [0, 0, 9, 9], cue: ['p', 'a'], until: ['p', 'a'] }], { policy: 'locked' }) === '[[1,1.32],[1,1.3]]'
+      && hlR([rvS], {}) === '[[2,2.32],[0,0.3]]' && hlR([rvS], { policy: null }) === '[[2,2.32],[0,0.3]]';
+    const offOk = ['locked', 'establish-push'].every(p => ['box', 'row', 'tag'].every(k => hlR([offL(k)], { policy: p }) === '[]') && hlR([offE], { policy: p }, late) === '[]' && hlR([upto], { policy: p }, late) === '[]')
+      && hlR([upto], { policy: 'locked' }, mid) === '[[1,1.32],[6,6.3]]' && hlR([h2, offL('box')], { policy: 'locked' }) === '[[1.5,1.82],[6,6.3]]'
+      && hlR([offL('box')], {}) === '[[40,40.32]]' && hlR([offE], {}, late) === '[[1,1.32],[2,2.3]]' && hlR([offE], { policy: null }, late) === '[[1,1.32],[2,2.3]]';
+    ok(revOk && offOk,
+      'trace: a box, row, tag or mark that ends before it starts, and a box, row or tag that is on screen at no time of the shot, get no window under a policy; a box that ends on its own cue word, or is still fading when its shot opens, keeps both; with no policy the two of a box are written as 5.2.6 wrote them: '
+      + JSON.stringify([hlR([rvS], { policy: 'locked' }), hlR([rvRow], { policy: 'locked' }), hlR([rvTag], { policy: 'establish-push' }), hlR([h2, rvS], { policy: 'locked' }), hlR([rvS], {}),
+        hlR([offL('box')], { policy: 'locked' }), hlR([offL('tag')], { policy: 'establish-push' }), hlR([offE], { policy: 'locked' }, late), hlR([upto], { policy: 'locked' }, mid), hlR([offL('box')], {}), hlR([offE], {}, late)]));
+    /* what gates/overlay_gate.py reads from out/camera_curves.json, with and without a policy: per shot t0, samples {t, s, cx, cy},
+       and windows.scroll / stream / reveal / seq as [t0, t1] pairs */
+    const pairs = w => Array.isArray(w) && w.every(p => Array.isArray(p) && p.length === 2 && typeof p[0] === 'number' && typeof p[1] === 'number' && p[1] >= p[0]);
+    const busy = { t0: 8, t1: 12, clip: 'a', y0: 0, scroll: [{ t0: 9, dur: 1, y: 600 }], stream: { t0: 8.4, dur: 1.2, from: 380, to: 620 }, play: { at: 8.5 },
+      reveal: { lines: [[522, 982, 991, 1012]], sync: 'ask', tailPxs: 260, ends: [640, 900] } };
+    const TR = { P: { ask: 8 }, WORDS: { ask: [{ w: 'Ask', t: 0.1 }, { w: 'question', t: 1.4 }] } };
+    [undefined, 'locked'].forEach(function (pol) {
+      const k = trace(busy, pol ? { CL: CLq, T: TR, policy: pol } : { CL: CLq, T: TR });
+      ok(k.t0 === 8 && k.samples.length === 121 && Object.keys(k.samples[0]).join(',') === 't,s,cx,cy' && ['scroll', 'stream', 'reveal', 'seq'].every(w => pairs(k.windows[w]))
+        && k.windows.scroll.length === 1 && k.windows.scroll[0][0] === 9 && k.windows.scroll[0][1] === 10 && k.windows.stream.length === 1 && Math.abs(k.windows.stream[0][1] - 9.85) < 1e-9
+        && k.windows.seq.length === 1 && k.windows.seq[0][0] === 8.5 && k.windows.seq[0][1] === 12 && k.windows.reveal.length === 1 && k.windows.reveal[0][0] === 8 && k.windows.reveal[0][1] > 9.4,
+        'trace: the keys the overlay gate reads (t0, samples {t, s, cx, cy}, windows.scroll / stream / reveal / seq as pairs)' + (pol ? ' under a policy' : ' with no policy') + ': ' + JSON.stringify(k.windows));
+    });
+    return { fails, checks: n };
   }
 
-  const CAM = { RULES, EASE, EASE_GSAP, easeOf, knownEase, isFootage, EZ, EIO, P2, P3, P4, EXPO, P2IN, P3IN, P4IN, P2IO, P3IO, LIN,
+  const CAM = { RULES, POLICY, policy: policyOf, runsOf, highlightLedger, EASE, EASE_GSAP, easeOf, knownEase, isFootage, EZ, EIO, P2, P3, P4, EXPO, P2IN, P3IN, P4IN, P2IO, P3IO, LIN,
     clampPose, pose, resolve, applyPose, movesOf, startPose,
     punchTo, punchOut, isPunch, fitScale, pushToFit, sourceWidth, upsample, maxScale, budget,
     nudge, whipBlur, whip, zoomThrough, connector, seam, seamCutAt, seamDur, applySeam, ensureStreakFilter,

@@ -71,14 +71,19 @@ def selftest():
     assert cs[1][2] == 'ONE ANSWER.'
     assert cs[2][0] == 6.0 and cs[2][1] == 11.2, cs[2]                       # clamped to the previous end and the film end
     assert ts_srt(3661.5) == '01:01:01,500' and ts_vtt(0.0415) == '00:00:00.042'
-    import tempfile
-    d = tempfile.mkdtemp()
-    write_srt(cs, os.path.join(d, 't.srt')); write_vtt(cs, os.path.join(d, 't.vtt'))
-    back = parse_srt(open(os.path.join(d, 't.srt'), encoding='utf-8').read())
-    assert [(round(a, 3), round(b, 3)) for a, b in back] == [(a, b) for a, b, _ in cs], back
-    vtt = open(os.path.join(d, 't.vtt'), encoding='utf-8').read()
-    assert vtt.startswith('WEBVTT\n\n1\n00:00:00.020 --> 00:00:02.600\nEvery Monday, the\noperations lead asks.'), vtt[:120]
-    assert len(cues(doc, include_all=True)) == 4
+    import shutil, tempfile
+    d = tempfile.mkdtemp(prefix='captions_srt_')
+    try:
+        write_srt(cs, os.path.join(d, 't.srt')); write_vtt(cs, os.path.join(d, 't.vtt'))
+        back = parse_srt(open(os.path.join(d, 't.srt'), encoding='utf-8').read())
+        assert [(round(a, 3), round(b, 3)) for a, b in back] == [(a, b) for a, b, _ in cs], back
+        vtt = open(os.path.join(d, 't.vtt'), encoding='utf-8').read()
+        assert vtt.startswith('WEBVTT\n\n1\n00:00:00.020 --> 00:00:02.600\nEvery Monday, the\noperations lead asks.'), vtt[:120]
+        assert len(cues(doc, include_all=True)) == 4
+    except BaseException:
+        print('captions_srt selftest stopped on a failed row  (the scratch folder is kept: %s)' % d)
+        raise
+    shutil.rmtree(d, ignore_errors=True)                                     # every row passed: nothing is left behind
     print('captions_srt selftest OK: %d cues, srt/vtt round-trip, clamp + drop + --all' % len(cs))
 
 

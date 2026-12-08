@@ -81,13 +81,19 @@ def resolve_cut(expr, P, WORDS):
         return float(s)
     if P is None:
         return None
-    norm = lambda x: re.sub(r'[^a-z0-9]', '', str(x).lower())
+    def norm(x):
+        """The comparison form of a narration word: the twin of norm() in lib/timeline.js (v5.3). Letters, their combining
+        marks and digits of any script, full-width forms folded, lower case; an ASCII word reads as it did on 5.2."""
+        import unicodedata
+        keep = lambda t: ''.join(c for c in t if unicodedata.category(c)[0] in 'LMN')
+        return keep(unicodedata.normalize('NFKC', keep(str(x))).lower())
 
     def wt(m):
         ph, word, n = m.group(1), m.group(2), int(m.group(3) or 1)
-        k = 0
+        want, raw, k = norm(word), str(word).strip(), 0
         for x in WORDS.get(ph, []):
-            if norm(x['w']) == norm(word):
+            # a word with no letter and no digit finds only a token spelled exactly like it, as TX.find() does
+            if (norm(x['w']) == want) if want else (raw != '' and str(x['w']).strip() == raw):
                 k += 1
                 if k == n:
                     return '%.6f' % (P.get(ph, 0.0) + float(x['t']))
@@ -317,6 +323,25 @@ def write_timeline_md(rep, man, path):
     open(path, 'w', encoding='utf-8').write('\n'.join(L))
 
 
+def resolve_script_lines(man, project):
+    """A beat that says `vo: @script` takes its narration from vo_script.py (tools/storyboard.py resolve_vo), so that
+    timeline.md prints the line and not the marker. Returns how many beats were filled in. A storyboard with no such
+    beat is left as it was parsed and vo_script.py is not read; a beat whose line cannot be found keeps the marker."""
+    marked = [b for b in man.get('beats', []) if str(b['fields'].get('vo') or '').strip().lower() == '@script']
+    if not marked or not hasattr(SB, 'resolve_vo') or not hasattr(SB, 'story_context'):
+        return 0
+    try:
+        film = SB.load_json(os.path.join(project, 'film.json'))
+        lines = SB.resolve_vo(man, SB.story_context(project, man, film=film if isinstance(film, dict) else {}))[0]
+    except Exception:
+        return 0
+    n = 0
+    for b in marked:
+        if lines.get(b['index']):
+            b['fields']['vo'] = lines[b['index']]; n += 1
+    return n
+
+
 def write_all(rep, man, out_dir):
     os.makedirs(out_dir, exist_ok=True)
     paths = {'vtt': os.path.join(out_dir, 'chapters.vtt'), 'youtube': os.path.join(out_dir, 'chapters_youtube.txt'),
@@ -391,6 +416,14 @@ def selftest():
     WORDS = {'close': [{'t': 0.0, 'd': 0.2, 'w': 'One'}, {'t': 0.4, 'd': 0.3, 'w': 'answer'}]}
     assert resolve_cut('P.nb', P, WORDS) == 12.3 and resolve_cut("wt('close','answer') + 0.1", P, WORDS) == 52.5 and resolve_cut('P.nope', P, WORDS) is None
     assert resolve_cut('__import__("os")', P, WORDS) is None and resolve_cut(52.4, None, None) == 52.4
+    # a cue word is found by its letters and digits in any script, as lib/timeline.js finds it: a word in a script without
+    # ASCII letters resolves to its own token (5.2 took the first token of the phase), and an ASCII word as before
+    WJ = {'close': [{'t': 0.0, 'w': '注文'}, {'t': 0.4, 'w': 'を'}, {'t': 0.9, 'w': '確認。'}, {'t': 1.5, 'w': 'café,'}, {'t': 2.0, 'w': '%'}]}
+    assert resolve_cut("wt('close','確認')", P, WJ) == 52.9 and resolve_cut("wt('close','を') + 0.1", P, WJ) == 52.5, 'a word of another script'
+    wide = ''.join(chr(0xfee0 + ord(c)) for c in 'one')            # "one" in full-width letters
+    assert resolve_cut("wt('close','ANSWER.')", P, WORDS) == 52.4 and resolve_cut("wt('close','%s')" % wide, P, WORDS) == 52.0, 'an ASCII word, a full-width spelling'
+    assert resolve_cut("wt('close','café')", P, WJ) == 53.5 and resolve_cut("wt('close','caf')", P, WJ) is None, 'a letter outside ASCII counts'
+    assert resolve_cut("wt('close','%')", P, WJ) == 54.0 and resolve_cut("wt('close','—')", P, WJ) is None, 'a word with no letter or digit finds only the same symbol'
     d = tempfile.mkdtemp(prefix='chapters_self_')
     seams = os.path.join(d, 'seams.json')
     json.dump({'seams': [{'id': 'a', 'cut': 'P.nb'}, {'id': 'b', 'cut': 52.4}, {'id': 'c', 'cut': "wt('ask','never')"}, {'id': 'h', 'cut': 'P.ask', 'seam': True}]}, open(seams, 'w'))
@@ -429,7 +462,19 @@ def selftest():
     assert ts_yt(3725, True) == '1:02:05' and ts_vtt(61.0415) == '00:01:01.042'
     md = open(p1['timeline'], encoding='utf-8').read()
     assert '| 2 | 00:12.300 | 00:52.400 | 40.1 s | Demo | 03, 04, 05 |' in md and 'FAIL:' in md, md
-    print('chapters selftest OK: act/chapter/beat modes, phase + seam snapping, --merge, %d findings on the synthetic board, 4 files byte-identical twice' % len(rep['findings']))
+    # a beat that says `vo: @script` shows its line from vo_script.py in timeline.md, not the marker
+    proj = os.path.join(d, 'proj'); os.makedirs(proj)
+    open(os.path.join(proj, 'vo_script.py'), 'w', encoding='utf-8').write(
+        'SCENES = {"film": {"phases": [{"name": "nb", "voice": "analyst", "text": "The notebook counts the late orders by region."}]}}\nPLACED = {}\n')
+    man5 = SB.parse(SYN_ACTS.replace('- vo: "My notebook loads the orders."', '- vo: @script').replace('- vo: "One answer the whole team can trust."', '- vo: @script'))
+    filled = resolve_script_lines(man5, proj)
+    md5 = open(write_all(derive(man5, P, WORDS, 60.0, cuts), man5, os.path.join(d, 'c'))['timeline'], encoding='utf-8').read()
+    assert filled == 1 and '| The notebook counts the late orders by region. |' in md5 and '| @script |' in md5, md5
+    assert resolve_script_lines(SB.parse(SYN_ACTS), os.path.join(d, 'nowhere')) == 0 and not os.path.exists(os.path.join(proj, '__pycache__'))
+    import shutil
+    shutil.rmtree(d, ignore_errors=True)
+    print('chapters selftest OK: act/chapter/beat modes, phase + seam snapping, --merge, %d findings on the synthetic board, 4 files byte-identical twice, '
+          '`vo: @script` resolved for timeline.md' % len(rep['findings']))
     return 0
 
 
@@ -446,6 +491,7 @@ def main(argv):
     def opt(flag, default=None):
         return argv[argv.index(flag) + 1] if flag in argv and argv.index(flag) + 1 < len(argv) else default
     man = SB.parse(open(sb, encoding='utf-8').read())
+    resolve_script_lines(man, os.path.dirname(os.path.abspath(sb)))      # `vo: @script` beats: timeline.md shows the line, not the marker
     P, WORDS, total = load_timing(opt('--phases'), opt('--timing'))
     cuts, cut_findings = load_cuts(opt('--seams'), P, WORDS)
     rep = derive(man, P, WORDS, total, cuts, min_s=float(opt('--min', MIN_S)), max_title=int(opt('--max-title', MAX_TITLE)),

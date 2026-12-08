@@ -23,12 +23,25 @@ the question bubble (48–52s) and the answer (70–92s), dropping the 52–70s 
 ```python
 dict(id="question-1", spans=[(48, 52), (70, 92)], ...)
 ```
-`build.py` trims each span and concatenates them, so the 18 seconds of dead air simply never appear.
+`build.py` trims each span and concatenates them, so the 18 seconds of dead air never appear.
 
 ## Duplicates & false starts
 Recordings often contain retries (the same question asked twice, a submit that spun and was re-sent). Keep
-the single cleanest take; drop the rest by simply not including their ranges in `spans`.
+the single cleanest take; drop the rest by leaving their ranges out of `spans`.
 
 ## Rule of thumb
 If a stretch has no new information appearing on screen, cut it. The goal is a tight demo where something
 is always happening and the narration never waits on a spinner.
+
+## The same rule in the film pipeline (v5.3)
+- A stretch where nothing happens is answered with real action: cut it, run the page's own scroll, step the
+  highlight, cut to real footage, or shorten the beat and its words. It is not covered with a camera move: a
+  new film shows each recorded screen whole and still (`"product_camera": "locked"`, `product-camera.md`).
+- The QA row `shot edges` fails a product shot that starts or ends on a loading line, a spinner or a blank
+  frame (`shot-hygiene.md`). Pick each clip window so that it opens after the page has settled.
+- A wait that is cut out is joined by a short dissolve, which shows that time was skipped
+  (`joins-and-page-fades.md`). A wait that is played faster than it ran is declared on its shot
+  (`time_lapse: true`). Whether the film says so on screen is recorded in the brief (`labels.time_lapse`), not
+  decided in the edit.
+- A beat that only walks through a screen is a tour. Each product beat says what was wrong before it, what the
+  product does, what on the screen proves it and what is true afterwards (`story-structure.md`).

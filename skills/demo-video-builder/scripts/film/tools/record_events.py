@@ -53,6 +53,7 @@ import argparse
 import json
 import math
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -439,6 +440,8 @@ def selftest():
     passed = all(c[1] for c in checks)
     print(json.dumps({'PASS': passed, 'checks': [{'name': n, 'ok': o, 'detail': d} for n, o, d in checks], 'events_sample': ev[:3] + downs + keys[:2],
                       'tmp': tmp, 'seconds': round(time.time() - t_start, 1)}, indent=1))
+    if passed:
+        shutil.rmtree(tmp, ignore_errors=True)              # a clean run leaves nothing; a failed one keeps the folder the report names
     return 0 if passed else 1
 
 

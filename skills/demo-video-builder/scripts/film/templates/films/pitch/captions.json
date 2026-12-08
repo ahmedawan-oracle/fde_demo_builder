@@ -1,0 +1,37 @@
+{
+ "_doc": [
+  "captions.json for the pitch template -> copy to scenes/captions.json (new-film does this).",
+  "Lane style broadcast (the skin's captions.style: skins/cobalt.json). The burned-in lane shows the four lines that are spoken over a card and not printed on it: 'hook', 'gap', 'start' and 'close'.",
+  "Every other phase is 'drop'. 'name', 'r1', 'r2', 'r3' and 'lockup': their words and figures are already on screen, and a caption under a figure would print it twice. 'how': the take plays on the whole product screen with the page's own scroll and a marker on the words being read, so the lane would lie on the product's own text.",
+  "A caption burned in over a recorded screen lies on a blank part of that screen, like every other overlay there, or its phase is 'drop'; a phase whose words the screen itself spells out is 'drop' as well. The lane takes at most the middle four fifths of the width, between 75 % and 90 % of the height. Put 'how' back on the rail only when the product screen is blank there for the whole beat, and say where that blank band is on the beat's caption line in STORYBOARD.md.",
+  "A dropped phase keeps its groups in out/caption_groups.json. The caption files the build writes hold the lines the lane shows; `python tools/captions_srt.py out/caption_groups.json out/<film>.all.srt --vtt out/<film>.all.vtt --all` writes every line, the dropped ones too.",
+  "No karaoke and no kinetic phase: a pitch is read as full sentences.",
+  "Everything here is fictional (Acme). Keep this file in qa.json 'authored'."
+ ],
+ "template": "pitch",
+ "style": "broadcast",
+ "mode": "rail",
+ "burn": true,
+ "stage": [1280, 720],
+ "creditKeepOut": 4.0,
+ "phases": {
+  "hook": {"fate": "rail", "style": "broadcast"},
+  "gap": {"fate": "rail", "style": "broadcast"},
+  "name": "drop",
+  "how": "drop",
+  "r1": "drop",
+  "r2": "drop",
+  "r3": "drop",
+  "start": {"fate": "rail", "style": "broadcast"},
+  "close": {"fate": "rail", "style": "broadcast"},
+  "lockup": "drop"
+ },
+ "overrides": [],
+ "grouping": {
+  "gap": 0.35,
+  "maxDur": 2.5,
+  "tail": 0.6,
+  "maxWords": 6,
+  "maxChars": 40
+ }
+}

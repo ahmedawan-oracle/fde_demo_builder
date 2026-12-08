@@ -28,3 +28,17 @@ at 1.3× looks nervous). The slowest beat of a film sits about 3× slower than t
 playback rate of every real-motion shot (`playback rates send 1.00x, wizard 1.40x`) and WARNs when a rate is outside
 0.5–2.0× (slower reads as a stall, faster as a glitch) or when every clip sits at the same rate. The cut list is where
 the speeds are set (`cutlist.py --fit`, `speed` column).
+
+**Which films (v5.3).** The speed ladder is for an establish-push film and for a film with no `product_camera`
+key. A locked film shows the product as it was recorded: `seq quantized` still prints every rate and does not warn
+that the clips share one. Two things are new for a wait that is shown faster than it ran:
+
+- It is declared on its shot, `time_lapse: true`. On a film with a camera policy, either one, the camera lint
+  warns (`time lapse`) when a seq plays at a constant rate above ×2.0 without it. A ramp lane is not a single
+  rate to that rule, so a ramped wait is declared by hand.
+- Whether the film says so on screen is a decision in the brief, `labels.time_lapse`. When it is `true`, a shot
+  that declares `time_lapse` needs a time-lapse tag in the scene sources, or `labels policy` fails
+  (`claims-and-wording.md`). No label has a default.
+
+Speed is not the remedy for a slow stretch on a locked film. That is real action: run the scroll, step the
+highlight, cut to real footage, or shorten the beat and its words (`product-camera.md`).

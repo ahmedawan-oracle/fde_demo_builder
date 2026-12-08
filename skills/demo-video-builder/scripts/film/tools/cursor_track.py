@@ -75,6 +75,7 @@ import argparse
 import json
 import math
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -727,6 +728,8 @@ def selftest(keep_dir=None):
     ok = geo <= 0.75 and hit_rate >= 0.95 and click_ok and same
     rep['PASS'] = ok
     print(json.dumps(rep, indent=1))
+    if ok and not keep_dir:
+        shutil.rmtree(tmp, ignore_errors=True)              # a clean run leaves nothing; a failed one keeps the fixture and the events the report names
     return 0 if ok else 1
 
 

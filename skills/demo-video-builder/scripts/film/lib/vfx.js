@@ -1,5 +1,7 @@
 /* vfx.js — finishing effects for the RECREATED layers of a clock-driven film, as pure functions of t.
    window.VFX. Rules: references/vfx-and-grading.md
+   Parts of this file are ported from third-party code under the Apache License 2.0 and changed here: see the
+   NOTICE.md of the FDE Demo Builder plugin.
 
    Scope (what this file is for)
      vignette        darkening outside a superellipse (CSS gradient setter, or an exact canvas mask)
@@ -23,7 +25,7 @@
        if its target is #clipWrap or a descendant (or carries data-footage). gates/grade_gate.py repeats the
        check statically on the authored files. A grainy or glitched screenshot reads as a broken product.
 
-   Measured defaults (see the reference for where each number comes from)
+   Measured defaults
      vignette: darkening 0.75*amount, superellipse power 8..1.8 by roundness, midpoint 0.22..1.08 of the
                half-frame, feather 0.08..0.72; restrained amounts 0.10–0.18.
      grain:    cells 1..6 px by size, fine layer mixed at 0.35 by roughness, strength 0.025..0.08 masked
@@ -83,8 +85,7 @@
     const b = lerp(hash(cx, cy, seed), hash(cx + 1, cy, seed), fx), tp = lerp(hash(cx, cy + 1, seed), hash(cx + 1, cy + 1, seed), fx);
     return lerp(b, tp, fy);
   }
-  /* fbm(x, y, seed, octaves=5, gain=0.5, lac=2.0): value-noise fBm in [0,1]; the corpus "haze" point is
-     6 octaves, gain 0.70, lacunarity 1/0.56 at scale 411 px. */
+  /* fbm(x, y, seed, octaves=5, gain=0.5, lac=2.0): value-noise fBm in [0,1]. */
   function fbm(x, y, seed, octaves, gain, lac) {
     octaves = octaves || 5; gain = gain === undefined ? 0.5 : gain; lac = lac || 2.0;
     let amp = 1, freq = 1, sum = 0, norm = 0;

@@ -9,6 +9,20 @@ pure functions of the film clock, for the RECREATED layer only.
 Everything here renders identically cold or stepped (two renders with the same worker count are byte-identical:
 `framemd5` 0 / 420 on `scenes_reel_demo.html`), uses no GSAP, and draws into canvases and DOM nodes the scene owns.
 
+**Which films (v5.3).** These are the devices of the `showreel` register. `film.json` `register` says how much
+motion a film's audience accepts, and the QA row `look register` reads the scene's calls against it
+(`motion-register.md`):
+
+| `register` | The ten `REEL` calls |
+|---|---|
+| `showreel` (an event screen, a pitch, a booth loop) | allowed |
+| `product` | allowed on cards. A `REEL` call whose arguments name the footage lane fails as an effect over footage. Whether a HUD or a stinger drawn on its own canvas is up over a product shot is not read by the row: switch the HUD off while a product shot is on screen |
+| `boardroom` | each one fails, wherever it is |
+| no key (a film made before 5.3) | not checked |
+
+On a locked film nothing here moves the product screen: a stinger covers it for its window (≤ 0.8 s) and
+uncovers it whole and still (`product-camera.md`).
+
 ## The devices
 
 | Device | What the viewer sees | Use it for | Never |
@@ -18,9 +32,9 @@ Everything here renders identically cold or stepped (two renders with the same w
 | `REEL.streaks(ctx, x, y, u, o)` | a light-speed burst of radial streaks out of a point | the payoff word: a title landing, a brand mark, "start" | two bursts within 3 s of each other |
 | `REEL.rings(ctx, x, y, u, o)` | concentric ellipses bloom out of a point, staggered, alternating heavy/light | a sign-off, the moment a set completes | behind body text (it is thin, but it moves) |
 | `REEL.voxel(cv, t, o)` + `REEL.view(t, o)` | a flat grid (a calendar, a heat map) seen as an iso field of cubes whose heights the scene drives; a crest can ripple out; the camera can **un-tilt to top-down with heights → 0**, so the field lands exactly on the flat DOM grid | turning a dry grid into weight ("a quarter of days"), then handing off to a DOM move (shatter, morph, re-flow) with no visible seam | product data you have not verified — a voxel height is a claim |
-| `REEL.blob(parent, x, y, w, h, o)` | a glossy liquid core (smooth-union metaballs, orthographic raymarch, accent colour); `draw(balls, t, wob)` takes balls in STAGE px, so a droplet can start at any element's position and merge | "everything lands in one place" — artifacts, sources, signals arriving at a platform | a beat whose message is that nothing moves (e.g. zero-copy): keep the core still, pulse it, no droplets |
+| `REEL.blob(parent, x, y, w, h, o)` | a glossy liquid core (smooth-union metaballs, orthographic raymarch, accent colour); `draw(balls, t, wob)` takes balls in STAGE px, so a droplet can start at any element's position and merge | things arriving in one place: artifacts, sources, signals reaching a platform | a beat whose message is that nothing moves (e.g. zero-copy): keep the core still, pulse it, no droplets |
 | `REEL.slam(host, o)` | two accent panels snap shut on the word and split open onto the title behind them | one title per film | stacking with a white flash or a GL cut in the same second |
-| `REEL.marquee(el, t, t0, o)` | an outline-text row that drifts; pair two in opposite directions behind a title | holding a title for 2–4 s without it going static | readable copy — the outline is texture, the title says it |
+| `REEL.marquee(el, t, t0, o)` | an outline-text row that drifts; pair two in opposite directions behind a title | texture behind a title that is held for 2–4 s; the title itself lands once and stays put | readable copy — the outline is texture, the title says it |
 | `REEL.smear(v, o)` | a vertical motion trail behind a rising glyph (text-shadow string, v 1 → 0) | per-character rises on a headline or a brand line | text that stays put |
 | `REEL.decode(text, u, seed)` | glyph soup resolving left → right | HUD labels, small mono tags | a headline (use `TYPO.scramble`, which has the full timing model) |
 
@@ -39,6 +53,9 @@ Everything here renders identically cold or stepped (two renders with the same w
   fade the canvas out over the last 60 ms and the DOM grid in over the same frames.
 - **The core is not data.** Droplets merging into a core say "these arrive here". If the claim is that data stays
   where it is, the core pulses as links connect and nothing travels.
+- **What the viewer reads still arrives once.** The motion rules of v5.3 hold in a reel too (`motion-doctrine.md`
+  Part 5). The two devices that keep moving, the marquee rows and the HUD timecode, are texture behind a title
+  and a clock. The title, the figure and the claim land on their word and stay put.
 
 ## Wiring
 
@@ -75,12 +92,14 @@ returns 0 … 1 so the scene can pause anything expensive while the frame is ful
 ## Proof
 
 ```
-node scripts/film/lib/reel.js --selftest            # 13 checks: decode, stinger window + full cover + 0.8 s guard,
-                                                     # streak determinism, voxel flatten lands on the grid, hud, smear
-python scripts/film/gates/lint_scene.py scripts/film/scenes_reel_demo.html scripts/film/lib/reel.js   # 0 errors
+node scripts/film/lib/reel.js --selftest            # 14 checks: decode, stinger window + full cover + 0.8 s guard,
+                                                     # streak determinism, voxel flatten lands on the grid, hud, smear,
+                                                     # the liquid core's rim light keeps pow inside its domain
+python scripts/film/gates/lint_scene.py scripts/film/scenes_reel_demo.html scripts/film/lib/reel.js   # 0 errors, 0 warnings
 node scripts/film/render_frames.js "scripts/film/scenes_reel_demo.html?render" out/reel.mp4 14 30 94 2   # twice → framemd5 identical
 ```
 
 `lib/reel.js` is the third sanctioned WebGL owner after `lib/shaders.js` and `lib/title3d.js` (`REEL.blob` makes its
-own context on its own canvas; `lint_scene.py` knows it). The core renders on software GL in ~0.3 s per frame at
+own context on its own canvas; `lint_scene.py` knows it). v5.3 adds the 3D world kit, `lib/world3d.js` with
+`lib/filmback.js`, as the fourth and fifth. The core renders on software GL in ~0.3 s per frame at
 680 × 460; budget it to the seconds it is on screen.

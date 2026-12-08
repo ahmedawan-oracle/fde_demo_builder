@@ -21,7 +21,9 @@ A word has three ages and one envelope:
 - **The pulse is a sine bump**, `1 + 0.06·sin(π·u)` over 0.12 s: it peaks mid-onset and is exactly 1.0 when it
   ends, so a run of short words never accumulates scale. The rail cap of 1.10 still applies.
 - **Short words never jump**: the release starts from whatever level the attack reached.
-- Use it on the hero question and on quoted product text; not on fillers, not on the credit. `em` words keep
+- Use it on a hero question or a quoted answer that no screen spells out; not on fillers, not on the credit. A
+  question typed into the product as it is spoken, or an answer the product screen shows, is its own caption: that
+  phase is `drop` (`captions-and-overlays.md`, the caption rule for product screens). `em` words keep
   the accent at rest and still take the pulse.
 
 `CAP.karaoke(t, word, env)` → `{op, u, sc}`; `env` defaults to `{attack .12, release .3, rest .82, future .55,
@@ -38,7 +40,10 @@ scale .06, pulse .12}`. Style tokens: Segoe UI 600/700, 0.045·h, bottom 112 px,
 
 `CAP.waterfallDelay(i, {gap0, decay, cap})` is the same arithmetic `MOTION.cascade` uses, so a lower third
 and a caption that enter together land on the same beat. Pick styles per phase in `scenes/captions.json`:
-`"phases": {"ask": {"fate": "rail", "style": "karaoke"}, "close": {"fate": "rail", "style": "kinetic"}}`.
+`"phases": {"ask": {"fate": "rail", "style": "karaoke"}, "close": {"fate": "rail", "style": "kinetic"}}`, for a
+question and a close that are spoken over cards which do not print them. The shipped sample uses neither style:
+its question is typed on the screen and its closing card prints the point of its line, so both phases are `"drop"`.
+Of the four film templates none uses `karaoke`; `booth-trailer` and `feature-walkthrough` use `kinetic`.
 
 ## .ass sidecar with per-word timing — `tools/captions_ass.py`
 
@@ -49,7 +54,10 @@ python tools/captions_ass.py out/caption_groups.json --out out/film.ass --srt ou
 ```
 
 - Input is the groups file the burn-in draws from (or `timing_*_data.js` / `vo/<name>_words.json`, run through
-  the same node grouper). Burn-in, .srt, .vtt and .ass can therefore never disagree.
+  the same node grouper). Burn-in, .srt, .vtt and .ass can therefore never disagree. A phase whose fate is `drop`
+  is in none of them. `--all` (the same flag as in `tools/captions_srt.py`) writes every group, the dropped ones
+  too: give those files another name than the film's own, because `caption timing` compares the film's .srt with
+  the lane.
 - Every word is a `{\kN}` syllable, N in centiseconds, rounded on the cumulative clock (a 12-word line drifts
   < 1 cs). A silent lead syllable carries the 0.08 s air before the first word; the gap to the next word belongs
   to the word before it, so nothing flickers. Line breaks are the lane's own (`\N`, WrapStyle 2).
@@ -71,6 +79,9 @@ python tools/captions_ass.py out/caption_groups.json --out out/film.ass --srt ou
   with `captions.burn:false` and export `burn_ass`. The source-locked mapping retains the same cue windows and emits
   whole translated cues rather than false word-level karaoke. See `customer-proof-film.md` for the schema, font,
   bidi, provenance, and review contract.
+- For a second-language cut (v5.3) the sidecars are made from the target voice's own tokens
+  (`vo/<name>_<lang>_words.json` with `--config`), and a script written without spaces between words is grouped
+  into phrase cues, not words: `second-language.md`.
 
 ## Chapters — `tools/chapters.py`
 
@@ -96,7 +107,9 @@ python tools/chapters.py STORYBOARD.md --seams seams.json --phases vo/film_phase
 
 ## Checklist
 
-- karaoke on ≤ 2 phases per film (the hero question, one quoted answer); kinetic on recreated lines only
+- karaoke on ≤ 2 phases per film (a hero question or a quoted answer that no screen spells out); kinetic on
+  recreated lines only; a phase whose words are on the screen, or whose lane would lie on product text, is `drop`,
+  and one line stays on the rail (an .srt with no cue fails the QA row `captions`)
 - `captions_overrides.json` in `qa.json → authored`; `phase:i` keys
 - `.ass` + `.vtt` + `chapters.vtt` + `chapters_youtube.txt` travel in the share pack; `.ass` is the burn source
   for v1/v2; the `youtube` export preset appends the chapter block to `DELIVERY.md`

@@ -4,7 +4,8 @@ within the source-resolution budget, do real-motion clips step cleanly, and an o
 
 Plug-in for qa_film.py (see PORT_CONTRACT: GATE_NAMES + run(ctx)). Inputs:
     out/camera_curves.json, out/camera_report.json   written by `node scenes/lib/camera.js --curves ...`
-                                                     (rebuilt here when missing or older than scenes/shots.js)
+                                                     (rebuilt here when missing or older than scenes/shots.js, the
+                                                     timing data, the lib, broll/clips.js, film.json or clips.json)
     the film itself, decoded ONCE at 10 fps / 320x180 grey (numpy), plus one short colour decode per shot
 
 Gates (names <= 18 chars):
@@ -26,6 +27,8 @@ Gates (names <= 18 chars):
     seq quantized   every real-motion (seq) clip: the output frames each source frame is shown for must follow
                     the rate exactly (rate 1 -> one output frame per source frame, never 0 or 2) — the stutter a
                     seconds-domain floor produces; plus a pixel read of frozen frames inside the window (detail).
+                    The detail lists the playback rates; WARN when every clip runs at one rate (no speed contrast),
+                    except on a film whose film.json product_camera is "locked" (v5.3), which is shown as recorded.
     onion sheets    out/qa/motion_<shot>.png: 9 ghosts (alpha 0.14 -> 1.0, oldest faintest) blended over the
                     shot plus a filmstrip and the scripted camera path in miniature. Open it first when a push
                     "does not feel right": even ghost spacing = constant speed, clustered = settle, gaps = fast.
@@ -90,7 +93,9 @@ def _curves(ctx):
     name = ctx['cfg'].get('name', 'film')
     timing = os.path.join(P, 'scenes', 'timing_%s_data.js' % name)
     clips = os.path.join(P, 'broll', 'clips.js')
-    deps = [f for f in (shots, timing, cam_js) if os.path.exists(f)]
+    # what the camera CLI reads: the edit, the timing, the lib and (v5.3) the clip geometry, film.json (the camera policy) and
+    # clips.json (which clips are camera footage). gates/camera_policy_gate.py rebuilds on these too and runs first
+    deps = [f for f in (shots, timing, cam_js, clips, os.path.join(P, 'film.json'), os.path.join(P, 'clips.json')) if os.path.exists(f)]
     fresh = all(os.path.exists(p) for p in (cur_p, rep_p)) and deps and \
         min(os.path.getmtime(p) for p in (cur_p, rep_p)) >= max(os.path.getmtime(f) for f in deps)
     if not fresh:
@@ -456,7 +461,9 @@ def gate_seq(ctx, cfg, report, frames_fn):
     if wild:
         d += '; WARN rate outside 0.5–2.0x %s' % wild[:3]
     nums = [r for _, r in rates if isinstance(r, (int, float))]
-    if len(nums) >= 2 and max(nums) - min(nums) < 1e-6:
+    # v5.3: a film whose product camera is locked shows the screen as it was recorded; it is not pushed toward speed changes
+    locked = (ctx.get('cfg') or {}).get('product_camera') == 'locked'
+    if len(nums) >= 2 and max(nums) - min(nums) < 1e-6 and not locked:
         d += '; WARN every clip at %.2fx — no speed contrast' % nums[0]
     return ('seq quantized', ok, d)
 
@@ -685,15 +692,48 @@ def selftest():
     t('doubled/dropped frame is caught', off and any(c in (0, 2) for _, c in off), str(off[:3]))
     t('arbitrary word-time offsets stay clean', all(check_schedule([1 + int(math.floor(max(0, i / FPS - a0) * fsrc + 1e-6)) for i in range(int(math.ceil(a0 * FPS)), int(math.ceil(a0 * FPS)) + 40)], 1, fsrc, FPS) == []
                                                     for a0 in (0.1, 7.418, 23.424000000000003, 18.622, 31.9)))
+    # speed contrast: two clips at one rate warn on a film that may change speed; a locked film is shown as it was recorded
+    rep_s = {'fps': FPS, 'seqs': [{'shot': sh, 'seq': seq, 'rate': 1, 'fps': fsrc, 'at': 0.0, 'end': 0.1} for sh in ('send', 'answer')]}
+    rows_s = [gate_seq(dict(ctx, cfg=c), cfg, rep_s, lambda a, d: []) for c in ({}, {'product_camera': 'establish-push'}, {'product_camera': 'locked'})]
+    t('one rate on every clip: speed-contrast WARN', all(ok for _, ok, _ in rows_s) and 'no speed contrast' in rows_s[0][2] and 'no speed contrast' in rows_s[1][2], rows_s[0][2][-60:])
+    t('a locked film gets no speed-contrast WARN', 'no speed contrast' not in rows_s[2][2] and 'playback rates send 1.00x, answer 1.00x' in rows_s[2][2], rows_s[2][2][-60:])
+    # the camera samples are rebuilt when film.json is newer than they are (the camera CLI reads the policy from it)
+    import shutil
+    if shutil.which('node'):
+        P2 = os.path.join(tmp, 'stale')
+        for sub in ('scenes/lib', 'out', 'broll'):
+            os.makedirs(os.path.join(P2, sub))
+        made = {'scenes/shots.js': '// shots\n', 'scenes/timing_film_data.js': '// timing\n', 'out/camera_curves.json': '{"shots": []}', 'out/camera_report.json': '{"fps": 30}',
+                'scenes/lib/camera.js': "const a = process.argv; require('fs').appendFileSync(require('path').join(a[a.indexOf('--out') + 1], 'ran.txt'), 'x');\n"}
+        for i, (rel, text) in enumerate(made.items()):
+            open(os.path.join(P2, rel), 'w', encoding='utf-8').write(text)
+            os.utime(os.path.join(P2, rel), (1.7e9 + (50 if rel.startswith('out/') else 0), 1.7e9 + (50 if rel.startswith('out/') else 0)))
+        c2 = {'project': P2, 'cfg': {'name': 'film'}}
+        ran = lambda: os.path.exists(os.path.join(P2, 'out', 'ran.txt'))
+        fresh = _curves(c2)[0] == {'shots': []} and not ran()
+        open(os.path.join(P2, 'film.json'), 'w', encoding='utf-8').write('{"name": "film", "product_camera": "locked"}')
+        os.utime(os.path.join(P2, 'film.json'), (1.7e9 + 100, 1.7e9 + 100))
+        _curves(c2)
+        t('camera samples older than film.json are rebuilt', fresh and ran(), 'fresh before: %s, rebuilt after: %s' % (fresh, ran()))
+    else:
+        print('  %-34s skipped (node is not on the path)' % 'stale camera samples')
 
     # onion sheet composition from synthetic colour frames
     rgb = [np.stack([_warp(img, 1 + 0.04 * i, 2 * i, 0)] * 3, -1) for i in range(9)]
     sheet = compose_sheet(rgb, [i * 0.3 for i in range(9)], 'syn  0.00-2.40 s  push-in  peak 9.0 px/f', [(1 + 0.04 * i, 640 + 3 * i, 360) for i in range(9)], extra='selftest')
     p = os.path.join(tmp, 'motion_syn.png')
     sheet.save(p)
-    t('onion sheet written', os.path.exists(p) and os.path.getsize(p) > 5000 and sheet.size[0] == 320, '%s %s' % (sheet.size, p))
+    t('onion sheet written', os.path.exists(p) and os.path.getsize(p) > 5000 and sheet.size[0] == 320, '%s %s' % (sheet.size, os.path.basename(p)))
 
-    print('\n%s  (%d/%d, %.1f s)' % ('SELFTEST PASS' if all(res) else 'SELFTEST FAIL', sum(res), len(res), time.time() - T0))
+    if all(res):                                          # the scratch folder goes after a clean run; a failed row keeps it and prints where it is
+        for _ in range(3):                                # tried again when another program still holds one of its files
+            shutil.rmtree(tmp, ignore_errors=True)
+            if not os.path.exists(tmp):
+                break
+            time.sleep(0.3)
+        t('the scratch folder is removed after a clean run', not os.path.exists(tmp))
+    print('\n%s  (%d/%d, %.1f s)%s' % ('SELFTEST PASS' if all(res) else 'SELFTEST FAIL', sum(res), len(res), time.time() - T0,
+                                       '' if all(res) else '  the scratch folder is kept: ' + tmp))
     return 0 if all(res) else 1
 
 

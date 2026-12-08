@@ -5,10 +5,14 @@
 ## Mix
 
 - Narration at unity, split with `asplit` so one copy keys the sidechain.
-- Optional music bed at about −9 dB, faded in 1.5 s and out 3 s, **ducked under the voices** with
-  `sidechaincompress=threshold=0.04:ratio=4:attack=20:release=500`. Use licensed or royalty-free music
-  (keep the licence with the project); never copy another company's soundtrack.
-- Optional SFX track (typing keys, clicks) at about −5 dB, generated from the same word timings.
+- Optional music bed at −12 dB by default (`bed_db`), faded in 1.5 s and out 3 s. It is carved under the voices
+  by default (`"carve": true`, `audio-carve-and-beats.md`); with `"carve": false` it is **ducked under the
+  voices** with `sidechaincompress=threshold=0.04:ratio=4:attack=20:release=500`. Use licensed or royalty-free music
+  (keep the licence with the project and record it in the media ledger, `media-ledger-and-export.md`); never
+  copy another company's soundtrack.
+- Optional SFX. `"sfx": {"auto": true}` (the scaffold's setting) synthesizes the cues, places them on the film
+  clock and mixes the stem at 0 dB, with its bus gain (−14 dB by default) already in it (`audio-fx-and-sfx.md`). A
+  stem made by hand (`"sfx": "<path>"`) is mixed at −5 dB by default (`sfx_db`).
 
 ## Master: two-pass linear loudnorm
 
@@ -42,5 +46,10 @@ export presets have independent timing and still require their own final-frame a
 Mux to the narration clock plus tail, not `-shortest`: AAC packet rounding can drop the final picture frame.
 Check decoded frame count, duration and the actual last frame of the delivered MP4, not just its source segment.
 
-`qa_film.py` gate 8: −17 … −15 LUFS and TP ≤ −1 dBTP on the final file. Also listen once end to end on
+`qa_film.py` row `loudness`: −17 … −15 LUFS and TP ≤ −1 dBTP on the final file. Also listen once end to end on
 laptop speakers; booth screens are loud rooms.
+
+After the master the build writes `out/sound_sheet.txt` (`python audio/sound_sheet.py`, v5.3): every narration
+sentence, pause, effect and bed part of the result, measured from the build's stems and headed "measured, not
+heard". `python audio/sound_sheet.py confirm --by "<name>"` records that a person listened to this build, and a
+rebuilt film is unconfirmed again (`voice-check.md`).

@@ -188,7 +188,7 @@
     ' float px=2./R.y;float a=hit?1.:clamp(1.-md/(1.6*px),0.,1.);if(a<=0.){gl_FragColor=vec4(0.);return;}',
     ' vec3 p=ro+rd*t;vec3 n=nrm(p);vec3 L=normalize(vec3(-.45,.62,.66));float df=max(dot(n,L),0.);',
     ' vec3 h=normalize(L-rd);float sp=pow(max(dot(n,h),0.),70.);float sp2=pow(max(dot(n,normalize(vec3(.6,-.2,.8)-rd)),0.),18.);',
-    ' float fr=pow(1.-max(dot(n,-rd),0.),2.6);vec3 rf=reflect(rd,n);float sky=smoothstep(-.2,.9,rf.y);',
+    ' float fr=pow(1.-clamp(dot(n,-rd),0.,1.),2.6);vec3 rf=reflect(rd,n);float sky=smoothstep(-.2,.9,rf.y);',
     ' vec3 col=COL*(.30+.78*df)+vec3(1.,.55,.42)*fr*.55+mix(vec3(.10,.03,.03),vec3(1.,.86,.74),sky)*.22*fr;',
     ' col+=vec3(1.,.97,.92)*sp*1.1+vec3(1.,.72,.6)*sp2*.18;col=col/(1.+col*.18);gl_FragColor=vec4(col*a,a);}'].join('\n');
   REEL.blob = (parent, x, y, w, h, o) => { o = o || {}; const scale = o.scale || 1.25, doc = parent.ownerDocument, cv = doc.createElement('canvas');
@@ -236,7 +236,9 @@
       const V2 = REEL.view(1, { grid: g, flatAt: 9 }); ok(V2.hk === 1 && V2.pit > 0, 'view not tilted before the flatten'); }
     ok(REEL.smear(0) === 'none' && /px/.test(REEL.smear(.5)), 'smear');
     { const R1 = rec(1920, 1080); REEL.hud(R1.cv, 5, { chapters: [[0, 'One'], [4, 'Two']] }); ok(R1.log.some(e => e[0] === 't' && e[1] === '02 / 02'), 'hud chapter index'); }
-    return { ok: !fails.length, fails, checks: 13 }; }
+    /* the liquid core's rim light: the cosine is clamped on both sides, so the base of pow never goes below zero (v5.3) */
+    ok(/pow\(1\.-clamp\(dot\(n,-rd\),0\.,1\.\),2\.6\)/.test(FS) && !/pow\(1\.-max\(/.test(FS), 'liquid core: the rim light takes pow of a base that can go below zero (a cosine a hair above 1), where pow is undefined');
+    return { ok: !fails.length, fails, checks: 14 }; }
   function cli(argv) { const out = s => process.stdout.write(JSON.stringify(s, null, 2) + '\n');
     if (argv.includes('--selftest')) { const r = selftest(); out(r); process.exit(r.ok ? 0 : 1); }
     process.stdout.write('reel.js — REEL showreel motion (pure functions of t)\n  node lib/reel.js --selftest\n'); process.exit(argv.includes('--help') || argv.includes('-h') ? 0 : 2); }

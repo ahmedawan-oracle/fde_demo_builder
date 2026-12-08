@@ -219,7 +219,7 @@
       const row = mk('span', 'ty-row', host);
       if (pre.length) mk('span', 'ty-part ty-pre', row).textContent = pre.join(' ') + ' ';
       cell = mk('span', 'ty-cell', row);
-      mk('span', 'ty-ghost', cell).textContent = '​';          // gives the cell a line box and a baseline
+      mk('span', 'ty-ghost', cell).textContent = '\u200b';          // gives the cell a line box and a baseline
       outEl = mk('span', 'ty-out', cell); outEl.textContent = midA.join(' ');
       inEl = mk('span', 'ty-in', cell); inEl.textContent = midB.join(' ');
       if (suf.length) mk('span', 'ty-part ty-suf', row).textContent = ' ' + suf.join(' ');

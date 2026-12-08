@@ -50,8 +50,25 @@ into `timeline.json` (functions such as `map` are dropped), so `export` regenera
 - **`--check-length`**: each row's length equals its shot's `t1 − t0` within one frame and the rows sum to the span of
   their shots; a list that does not add up fails before anything renders.
 
-`reverse` is a real tool — a pull-back cut from a push-in, an undo shown as an undo — and the frame index is exact
-(`FOOT.seqFrameIndex` is a pure function; the selftest runs it under node against the list's own numbers).
+`reverse` is a real tool — camera footage that pushes in becomes a pull-back, an undo is shown as an undo — and the
+frame index is exact (`FOOT.seqFrameIndex` is a pure function; the selftest runs it under node against the list's
+own numbers).
+
+## What a window means for the rest of the film (v5.3)
+
+- **A shortened wait is declared.** A row with a speed above 1.0 plays the clip faster than it ran. When that
+  shortens a wait, mark the shot `time_lapse: true` in `shots.js`; on a film with a camera policy the camera lint
+  warns when a clip plays above ×2.0 without the mark. Whether the film then says so on screen is the brief's
+  `labels.time_lapse` answer, and `labels policy` asks for the tag only when that answer is `true`
+  (`claims-and-wording.md`).
+- **The ends of a window are judged.** `shot edges` fails a shot that starts or ends on a loading line, a spinner
+  or a blank frame, so choose `start` after the page has settled (`shot-hygiene.md`).
+- **Camera footage carries a mark.** A clip that is camera footage, not a product recording, is marked
+  `"broll": true` in `clips.json`. The mark decides how its window is judged. On a marked clip a change of picture
+  inside the shot fails, and so does footage that runs out and freezes before its slot ends. On an unmarked clip
+  a change of picture is only noted (a very short picture warns), and the frozen check is in practice not run.
+- **The list does not move the camera.** It chooses frames. On a locked film a shot is the whole recorded screen
+  at scale 1 whatever its window, speed or direction (`product-camera.md`).
 
 ## Version N+1 from N
 

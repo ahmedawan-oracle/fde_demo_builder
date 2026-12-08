@@ -31,14 +31,19 @@ const T = parseFloat(TSTR);
 (async () => {
   const b = await puppeteer.launch({
     headless: 'new', executablePath: await chromePath(),
-    args: ['--no-sandbox', '--hide-scrollbars', '--force-device-scale-factor=1.5', '--window-size=1280,760'],
+    // file access: a scene that imports a module from a file: page (three, for a 3D scene) cannot load it without the flag
+    args: ['--no-sandbox', '--hide-scrollbars', '--force-device-scale-factor=1.5', '--window-size=1280,760', '--allow-file-access-from-files'],
   });
   const p = await b.newPage();
   await p.setViewport({ width: 1280, height: 720, deviceScaleFactor: 1.5 });
   await p.goto('file://' + path.resolve(SCENE) + '?render', { waitUntil: 'networkidle0' });
-  await p.evaluate(t => { window.__seek(t); }, T);
+  /* A seek that hands back a promise is awaited (a 3D scene loads its module first). Any other return value is left
+     alone, as before 5.3: an animation timeline is thenable and never settles while it is paused, so a still must not
+     wait on it. Nothing is sent back from the page. */
+  const seek = t => p.evaluate(t => { const r = window.__seek(t); return Object.prototype.toString.call(r) === '[object Promise]' ? r.then(() => undefined) : undefined; }, t);
+  await seek(T);
   await new Promise(r => setTimeout(r, 700));      // let CSS transitions settle
-  await p.evaluate(t => { window.__seek(t); }, T); // re-seek so canvas matches settled DOM
+  await seek(T);                                   // re-seek so canvas matches settled DOM
   await new Promise(r => setTimeout(r, 120));
   await p.screenshot({ path: OUT });
   await b.close();

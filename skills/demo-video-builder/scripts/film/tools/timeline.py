@@ -37,10 +37,13 @@ require(path.join(P, 'scenes/shots.js'));
 const F = global.FILM || {}, SH = global.SHOTS || [], HL = global.HL || {};
 const shots = SH.map((s, i) => ({ i, t0: s.t0, t1: s.t1, clip: s.clip, seam: !!s.seam, establish: !!s.establish,
   scrolls: (s.scroll || []).length, moves: (s.moves || []).length - (s.establish ? 1 : 0), play: !!s.play, reveal: !!s.reveal, drift: !!s.drift }));
+// v5.3: lib/footage.js ends a mark or a line on the occurrence its `until` names, and a box, row or tag too on a film
+// with a camera policy (film.json "product_camera"); without one a box, row or tag ends on the first, as 5.2.6 drew it
+let POLICY = false; try { const pc = JSON.parse(require('fs').readFileSync(path.join(P, 'film.json'), 'utf8')).product_camera; POLICY = pc !== undefined && pc !== null; } catch (e) { POLICY = false; }
 const hl = [];
 for (const clip in HL) for (const h of HL[clip]) {
   const a = TX.wt(h.cue[0], h.cue[1], h.cue[2]) + (h.dt || 0);
-  const until = h.until ? TX.wt(h.until[0], h.until[1]) : null;
+  const until = h.until ? TX.wt(h.until[0], h.until[1], (h.kind === 'mark' || h.kind === 'line' || POLICY) ? h.until[2] : undefined) : null;
   hl.push({ clip, id: h.id, kind: h.kind, t: a, until, cue: h.cue.join(':'), dt: h.dt || 0 });
 }
 console.log(JSON.stringify({ FILM: { openEnd: F.openEnd, close: F.close, title: F.title, acts: (F.acts || []).map(a => ({ label: a.label, t0: a.t0 })) }, SHOTS: shots, HL: hl }));
@@ -128,9 +131,16 @@ def build_rows(project, cfg, tl, shots, phases_json, words_json, srt, voices, fi
     if os.path.exists(os.path.join(project, 'vo_%s.mp3' % name)):
         rows.append({'kind': 'audio', 'id': 'vo_%s.mp3' % name, 'start': 0.0, 'end': total, 'extras': ['vol=0 dB'], 'dur_from': 'media'})
     if cfg.get('bed'):
-        rows.append({'kind': 'audio', 'id': cfg['bed'], 'start': 0.0, 'end': end, 'extras': ['vol=%.1f dB' % float(cfg.get('bed_db', -9.0)), 'ducked'], 'dur_from': 'loop to film end'})
-    if cfg.get('sfx'):
-        rows.append({'kind': 'audio', 'id': cfg['sfx'], 'start': 0.0, 'end': end, 'extras': ['vol=%.1f dB' % float(cfg.get('sfx_db', -5.0))], 'dur_from': 'media'})
+        # with no "bed_db" the build mixes the bed at -12 dB (build_film.py), so that is the level the row shows
+        rows.append({'kind': 'audio', 'id': cfg['bed'], 'start': 0.0, 'end': end, 'extras': ['vol=%.1f dB' % float(cfg.get('bed_db', -12.0)), 'ducked'], 'dur_from': 'loop to film end'})
+    sfx = cfg.get('sfx')
+    if isinstance(sfx, dict):                                      # v5: {"auto": true, ...}, the build makes out/sfx_<name>.wav from the sync points
+        if sfx.get('auto'):
+            db = sfx.get('db')
+            rows.append({'kind': 'audio', 'id': 'sfx_%s.wav' % name, 'start': 0.0, 'end': end,
+                         'extras': ['auto'] + (['vol=%.1f dB' % db] if isinstance(db, (int, float)) and not isinstance(db, bool) else []), 'dur_from': 'media'})
+    elif sfx:                                                      # v4: a hand-made stem, named by its path
+        rows.append({'kind': 'audio', 'id': str(sfx), 'start': 0.0, 'end': end, 'extras': ['vol=%.1f dB' % float(cfg.get('sfx_db', -5.0))], 'dur_from': 'media'})
     # derived checks over the footage lane
     gaps, overlaps = [], []
     if SH and open_end is not None and close is not None:
@@ -172,7 +182,7 @@ def render(data, at=None):
         for r in rs:
             ex = ' '.join(r['extras'])
             tag = '' if r['dur_from'] in ('authored', 'media') else '  dur=%s' % r['dur_from']
-            out.append('  %s  %-12s %6.2f-%-6.2f s%s%s' % (bar(r['start'], r['end'], L), r['id'][:12], r['start'], r['end'], ('  ' + ex) if ex else '', tag))
+            out.append('  %s  %-12s %6.2f-%-6.2f s%s%s' % (bar(r['start'], r['end'], L), str(r['id'])[:12], r['start'], r['end'], ('  ' + ex) if ex else '', tag))
     if at is None:
         for c in data['checks']:
             out.append('check  %-13s %s' % (c['check'], 'OK' if c['ok'] else 'FOUND ' + ' '.join('%.2f-%.2f' % tuple(s) for s in c['spans'])))
@@ -213,7 +223,10 @@ def gather(project, use_node=True):
 
 
 def find_project(start=None):
-    for base in (start, os.getcwd(), os.path.dirname(os.path.abspath(__file__))):
+    """The nearest folder with film.json: upwards from --project when it is given (v5.3: the working folder and this
+    file are not tried then, and a --project that is not a folder is refused by the command line), else upwards from
+    the working folder and from this file."""
+    for base in ((start,) if start else (os.getcwd(), os.path.dirname(os.path.abspath(__file__)))):
         d = os.path.abspath(base or os.getcwd())
         for _ in range(6):
             if os.path.exists(os.path.join(d, 'film.json')): return d
@@ -231,6 +244,8 @@ def main(argv=None):
     ap.add_argument('--selftest', action='store_true')
     ns = ap.parse_args(argv)
     if ns.selftest: return selftest()
+    if ns.project and not os.path.isdir(ns.project):            # a mistyped path is never looked up in the folders above it: that would be another film
+        print('timeline.py: %s is not a folder (--project DIR)' % ns.project, file=sys.stderr); return 2
     project = find_project(ns.project)
     data = gather(project, use_node=not ns.no_node)
     if ns.write:
@@ -272,7 +287,86 @@ def selftest():
     shots['SHOTS'][2]['seam'] = True
     d2 = build_rows('.', cfg, tl, shots, None, None, [], {})
     assert {c['check']: c['ok'] for c in d2['checks']}['shot overlap'], d2['checks']
-    print(txt); print('timeline selftest OK: kinds order / bars / inferred+default durations / coverage gap / shot overlap / --at / seam exemption')
+    # film.json "sfx" as an object (the automatic sound effects): one audio row named for the stem the build makes. The
+    # printout used to stop on it with a KeyError. A path keeps the row it had, and "auto": false gives no row
+    auto = build_rows('.', dict(cfg, sfx={'auto': True, 'db': -14.0}), tl, shots, None, None, [], {})
+    row = [r for r in auto['rows'] if r['kind'] == 'audio'][-1]
+    assert row['id'] == 'sfx_film.wav' and row['extras'] == ['auto', 'vol=-14.0 dB'] and 'sfx_film.wav' in render(auto), row
+    assert [r for r in build_rows('.', dict(cfg, sfx={'auto': True}), tl, shots, None, None, [], {})['rows'] if r['kind'] == 'audio'][-1]['extras'] == ['auto']
+    path = build_rows('.', dict(cfg, sfx='audio/hits.wav', sfx_db=-6.0), tl, shots, None, None, [], {})
+    assert [(r['id'], r['extras']) for r in path['rows'] if r['kind'] == 'audio'][-1] == ('audio/hits.wav', ['vol=-6.0 dB']), path['rows']
+    off = build_rows('.', dict(cfg, sfx={'auto': False}), tl, shots, None, None, [], {})
+    assert not [r for r in off['rows'] if r['kind'] == 'audio' and 'sfx' in str(r['id'])], off['rows']
+    # the bed row shows the level film.json gives, and with none the level the build mixes it at (-12 dB)
+    bed = lambda c: [r['extras'] for r in build_rows('.', c, tl, shots, None, None, [], {})['rows'] if r['id'] == 'music/bed.mp3']
+    assert bed(cfg) == [['vol=-9.0 dB', 'ducked']] and bed({'name': 'film', 'bed': 'music/bed.mp3'}) == [['vol=-12.0 dB', 'ducked']], (bed(cfg), bed({'name': 'film', 'bed': 'music/bed.mp3'}))
+    assert bed({'name': 'film'}) == [], 'a film with no bed has no bed row'
+    shots['HL'].append({'clip': 'nb', 'kind': 'box', 't': 16.0, 'until': None, 'cue': 'nb:counts', 'dt': 0})      # a highlight with no id
+    assert 'None' in render(build_rows('.', cfg, tl, shots, None, None, [], {})), 'a row with no id is printed, not a crash'
+    shots['HL'].pop()
+    # the shots dump itself, through node, on a stub project: which occurrence of its `until` word ends a highlight.
+    # The stub clock says the n-th time a word is spoken is 10 + n seconds into the film.
+    import shutil
+    if shutil.which('node'):
+        tmp = tempfile.mkdtemp(prefix='timeline_selftest_')
+
+        def put(rel, text):
+            os.makedirs(os.path.dirname(os.path.join(tmp, rel)), exist_ok=True)
+            with open(os.path.join(tmp, rel), 'w', encoding='utf-8') as f:
+                f.write(text)
+
+        def untils():
+            d = dump_shots(tmp, 'film')
+            assert d is not None, 'the node dump of the stub project gave nothing'
+            return {h['id']: h['until'] for h in d['HL']}
+        try:
+            put('scenes/lib/grammar.js', '')
+            put('scenes/lib/footage.js', '')
+            put('scenes/lib/timeline.js', 'module.exports = { load: () => ({ wt: (phase, word, n) => 10 + (n || 1) }) };\n')
+            put('scenes/shots.js', "global.FILM = { openEnd: 2, close: 20 };\nglobal.SHOTS = [{ t0: 2, t1: 20, clip: 'nb' }];\n"
+                                   "global.HL = { nb: [{ id: 'box', kind: 'box', cue: ['p', 'a'], until: ['p', 'x', 2] },\n"
+                                   "                   { id: 'mark', kind: 'mark', cue: ['p', 'a'], until: ['p', 'x', 2] },\n"
+                                   "                   { id: 'open', kind: 'row', cue: ['p', 'a'] }] };\n")
+            nofile = untils()                                       # no film.json at all
+            put('film.json', json.dumps({'name': 'film'}))
+            legacy = untils()
+            put('film.json', json.dumps({'name': 'film', 'product_camera': 'locked'}))
+            locked = untils()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        assert not os.path.exists(tmp), 'the stub project was not removed'
+        # without a camera policy a box ends on the first occurrence, as 5.2.6 drew it; a mark ends on the one it names
+        assert nofile == legacy == {'box': 11, 'mark': 12, 'open': None}, (nofile, legacy)
+        assert locked == {'box': 12, 'mark': 12, 'open': None}, locked     # with a policy a box ends on the one it names too
+        node = 'until occurrence (node dump)'
+    else:
+        node = 'node is not on the path, the shots dump was not run'
+    # --project: a path that is not a folder is refused, and a folder that holds no film is not replaced by the film of
+    # the working folder. The stub film is the working folder while the three command lines run.
+    import contextlib, io
+    td, cwd, said = tempfile.mkdtemp(prefix='timeline_project_'), os.getcwd(), io.StringIO()
+    try:
+        os.makedirs(os.path.join(td, 'film', 'out')); os.makedirs(os.path.join(td, 'elsewhere'))
+        for rel, doc in (('film.json', {'name': 'film'}), ('out/timeline.json', tl)):
+            with open(os.path.join(td, 'film', rel), 'w', encoding='utf-8') as f:
+                json.dump(doc, f)
+        held = lambda: sorted((p, os.path.getsize(p)) for p in (os.path.join(r, n) for r, _, names in os.walk(td) for n in names))
+        was = held()
+        os.chdir(os.path.join(td, 'film'))
+        with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+            codes = [main(['--project', os.path.join(td, 'film', 'copies', 'acme-generik'), '--no-node', '--write', 'out/rows.json']),
+                     main(['--project', os.path.join(td, 'film', 'out'), '--no-node'])]
+            try:
+                codes.append(main(['--project', os.path.join(td, 'elsewhere'), '--no-node']))
+            except SystemExit as e:                                 # no film there: the printout stops, it does not take the film of the working folder
+                codes.append(str(e))
+        kept = held() == was
+    finally:
+        os.chdir(cwd); shutil.rmtree(td, ignore_errors=True)
+    assert codes[:2] == [2, 0] and str(codes[2]).startswith('missing out/timeline.json') and kept, (codes, said.getvalue())
+    assert said.getvalue().count('is not a folder (--project DIR)') == 1 and said.getvalue().count('timeline 31.20s') == 1, said.getvalue()
+    print(txt); print('timeline selftest OK: kinds order / bars / inferred+default durations / coverage gap / shot overlap / --at / seam exemption / sfx as an object / bed level / ' + node
+                      + ' / a --project that is not a folder is refused (exit 2) and nothing is written; a folder that holds no film is not replaced by the working folder')
     return 0
 
 

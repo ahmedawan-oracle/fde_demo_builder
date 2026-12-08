@@ -1,10 +1,11 @@
 {
  "_doc": [
   "captions.json for the booth-trailer template -> copy to scenes/captions.json (new-film does this).",
-  "Lane style keynote (the skin's captions.style: skins/ember.json); the hero question in karaoke (the spoken word lights up,",
-  "accent + bold cross-fade without reflow, 1.06 pulse); the closing line kinetic (word waterfall 0.06 s x 0.84^i <= 0.3 s, block",
-  "exit); title and close cards drop (their words are already on screen - captioning them twice is text-on-text).",
-  "karaoke on <= 2 phases per film; kinetic on recreated lines only. Everything here is fictional (Acme).",
+  "Default style keynote (the skin's captions.style: skins/ember.json). The burned-in lane shows one line, 'close', in its own style, kinetic (word waterfall 0.06 s x 0.84^i <= 0.3 s, block exit): the outcome is spoken over the lockup, the card does not print it, and the card is empty under the lane.",
+  "Every other phase is 'drop'. 'hook': the card builds the problem line word by word. 'title': the title card carries the honesty tag. 'demo': the question is typed on the product screen as it is spoken, so the typed line is its own caption. 'answer': the product screen shows the answer the voice reads, and a marker draws across its figure. 'proof': the card shows the figure and its label.",
+  "A caption burned in over a recorded screen lies on a blank part of that screen, like every other overlay there, or its phase is 'drop'; a phase whose words the screen itself spells out is 'drop' as well. Put 'demo' or 'answer' back on the rail only for words the screen does not show, on a screen that is blank under the lane, and say where that blank band is on the beat's caption line in STORYBOARD.md. Keep one line on the rail: QA's captions row fails on a caption file with no cue.",
+  "A dropped phase keeps its groups in out/caption_groups.json. The caption files the build writes hold the lines the lane shows; `python tools/captions_srt.py out/caption_groups.json out/<film>.all.srt --vtt out/<film>.all.vtt --all` writes every line, the dropped ones too.",
+  "kinetic belongs on a line spoken over a card. This template has no karaoke phase: its hero question is on the screen itself. Everything here is fictional (Acme).",
   "Keep this file (and captions_overrides.json if you add one) in qa.json 'authored' so display substitutions pass the text gates."
  ],
  "template": "booth-trailer",
@@ -16,8 +17,8 @@
  "phases": {
   "hook": "drop",
   "title": "drop",
-  "demo": {"fate": "rail", "style": "karaoke"},
-  "answer": {"fate": "rail", "style": "keynote"},
+  "demo": "drop",
+  "answer": "drop",
   "proof": "drop",
   "close": {"fate": "rail", "style": "kinetic"}
  },

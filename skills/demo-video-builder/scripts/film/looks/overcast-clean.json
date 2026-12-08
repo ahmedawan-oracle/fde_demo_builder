@@ -1,0 +1,16 @@
+{
+ "id": "overcast-clean",
+ "intent": "Flat grey daylight made clean instead of gloomy: lifted mid-tones, slightly cooler whites, a little more separation.",
+ "adjust": {
+  "exposure": 0.12,
+  "contrast": 0.10,
+  "blacks": 0.02,
+  "temperature": -0.15,
+  "vibrance": 0.08,
+  "shoulder": 0.35,
+  "split_tone": {"pivot": 0.5, "shadow_tint": [-0.010, 0.0, 0.014], "highlight_tint": [0.0, 0.0, 0.0], "amount": 1.0}
+ },
+ "strength": {"default": 0.5, "min": 0.3, "max": 0.7},
+ "use_for": ["overcast exterior", "harbour", "industrial site", "aerial"],
+ "never_for": ["product screen", "sunset", "interior under lamps"]
+}

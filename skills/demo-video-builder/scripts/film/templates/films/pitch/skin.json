@@ -1,0 +1,16 @@
+{
+ "_doc": [
+  "skin.json for the pitch template: a POINTER, not a skin. new-film writes `skin` into film.json \"skin\"; build_film.py",
+  "then runs tools/skin_apply.py (scenes/skin_data.js + design.md tokens) before the lint and the render.",
+  "Cobalt: cobalt ground, one warm yellow accent, medium motion profile, broadcast captions - a look for a room of decision makers.",
+  "Slate is the neutral alternative when the film sits beside a product UI of its own colour; Signal is the light one for a bright room.",
+  "Approve the look on the style sheet before the sketch pass: `python tools/brand_kit.py --from-skin <skin>`."
+ ],
+ "template": "pitch",
+ "skin": "skins/cobalt.json",
+ "alternatives": {
+  "neutral": "skins/slate.json",
+  "light": "skins/signal.json"
+ },
+ "head_fade": "the scene's #black plate reads var(--black) from the skin: dark skins open from near-black, light skins from their own paper"
+}

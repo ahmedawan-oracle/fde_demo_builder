@@ -8,7 +8,7 @@ numbers the plan and the gates are checked against. Code: `tools/ref_study.py`; 
 ## Log a reference you watched
 
 ```
-python tools/ref_study.py log --title "Study A" --note "calm, three-beat rhythm" \
+python tools/ref_study.py log --title "Study A" --note "calm, unhurried cuts" \
     --shot "2.4|static|soft key|hard cut" --shot "1.2|push in|hard|match cut" --shot "3.5|hold|soft|hard cut"
 ```
 
@@ -41,6 +41,16 @@ measured shots are logged like the watched ones; the summary rides along.
 
 The storyboard's beat durations and `## Video direction` are written against these numbers; `no long freeze` and
 `hold still` guard the long shots, `seam ledger` the technique count.
+
+Three things a reference does not decide (v5.3):
+
+- **The product camera.** A reference may push in on a screen. A film with `"product_camera": "locked"` shows every
+  recorded product screen whole at scale 1 and moves no footage, whatever the report's camera vocabulary lists
+  (`product-camera.md`). That vocabulary applies to the authored scenes.
+- **The length.** A longer reference is no reason for a longer film. The brief's `max_length_s` is a hard cap
+  (`story-structure.md`).
+- **The words.** A reference's narration, title and tag line are content. The film's lines are written to
+  `narration-writing.md` from the film's own brief.
 
 ## Craft not content
 

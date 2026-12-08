@@ -1,0 +1,18 @@
+{
+ "id": "dawn-warm",
+ "intent": "First light: a warm low sun, cool lifted shadows, soft highlights.",
+ "adjust": {
+  "exposure": 0.06,
+  "contrast": 0.05,
+  "shadows": 0.10,
+  "temperature": 0.55,
+  "tint": 0.06,
+  "saturation": 0.05,
+  "vibrance": 0.12,
+  "shoulder": 0.40,
+  "split_tone": {"pivot": 0.5, "shadow_tint": [-0.012, 0.0, 0.022], "highlight_tint": [0.030, 0.012, -0.026], "amount": 1.0}
+ },
+ "strength": {"default": 0.5, "min": 0.3, "max": 0.7},
+ "use_for": ["dawn", "sunrise", "golden hour"],
+ "never_for": ["product screen", "night", "interior under lamps"]
+}

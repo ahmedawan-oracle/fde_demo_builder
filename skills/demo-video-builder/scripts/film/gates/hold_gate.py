@@ -20,7 +20,17 @@ Gates (GATE_NAMES):
                   absolute frame difference per 0.1 s stays under the background allowance (`bg`, default 1.0 % of
                   full scale — a slow drift, a breathing lamp, a flake field); anything above it is motion that
                   belongs in the first part of the beat → FAIL with the time and the value. WARN when nothing at all
-                  moved before the hold (a slide, not a shot).
+                  moved before the hold (a slide, not a shot). v5.3: a row whose end is the cut of a ledger dissolve
+                  (out/timeline.json seams, type dissolve) is measured up to the moment the window opens, because
+                  the mix of the two pictures is the join; the detail names the time. A ledger without a dissolve
+                  row changes nothing. v5.3: on a film whose film.json says "product_camera": "locked" a footage
+                  row in which nothing moved is a held product screen (the camera shows the recorded screen whole
+                  and still): the detail notes it and there is no WARN. Without the key the WARN stands. v5.3: a
+                  card that arrives through a ledger dissolve (a row of type dissolve that names an entry and whose
+                  cut is the start of the card's hold row) arrives inside the window, so 'moved before the hold' is
+                  measured from the moment that window opens, not from its cut: a card that builds while it fades
+                  in is not called a slide. The detail names the time; the hold itself is measured as before. A
+                  row that does not start on such a cut is measured as before.
 
 seam_gate reads the same holds and skips `seams move` for a row whose cut ends a held segment (the hold wins; the
 cut still lands on a word). Doctrine: references/hold-doctrine.md and motion-doctrine.md Part 1.
@@ -148,19 +158,40 @@ def change_pct(a, b):
     return float(np.mean(np.abs(a.astype(np.int16) - b.astype(np.int16)))) / 255.0 * 100.0
 
 
-def measure(film, row, cfg):
-    """{'hold': [(t, pct)], 'move_max': float, 'hold_max': (t, pct), 'ok': bool}"""
+def measure(film, row, cfg, until=None, since=None):
+    """{'hold': [(t, pct)], 'move_max': float, 'hold_max': (t, pct), 'ok': bool}
+    until (v5.3): the time at which a dissolve window opens on this row's end. The hold is then measured up to it:
+    the mix of the two pictures is the join, not motion inside the hold.
+    since (v5.3): the time at which a dissolve window opens on this row's start, for a card that arrives through it.
+    'Moved before the hold' then also counts the frames from that moment on, because the card arrives inside the
+    window; the frames of the hold are read exactly as without it."""
     fps = float(cfg['fps'])
     ma, mb, ha, hb = window(row, cfg)
+    if until is not None:
+        hb = min(hb, until - cfg['cut_pad'])
     t0 = ma
     frames = decode_gray(film, fps, tuple(cfg['res']), t0, max(0.0, hb - t0) + 1.0 / fps)
     series = [(t0 + i / fps, change_pct(frames[i - 1], frames[i])) for i in range(1, len(frames))]
     move = [p for t, p in series if t < mb]
+    if since is not None and since < ma:
+        lead = decode_gray(film, fps, tuple(cfg['res']), since, (ma - max(0.0, since)) + 1.0 / fps)
+        move = [change_pct(lead[i - 1], lead[i]) for i in range(1, len(lead))] + move
     hold = [(t, p) for t, p in series if ha <= t <= hb]
     allow = float(row.get('bg', cfg['bg']) or cfg['bg'])
     worst = max(hold, key=lambda x: x[1]) if hold else (ha, 0.0)
     return {'hold': hold, 'move_max': max(move) if move else 0.0, 'hold_max': worst, 'allow': allow,
             'ok': worst[1] <= allow, 'moved': (max(move) if move else 0.0) >= cfg['min_move']}
+
+
+def _finite(v):
+    """a number that is not NaN and not infinite (a ledger time a hand may have edited)"""
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and bool(np.isfinite(v))
+
+
+def _entry(seam):
+    """the selector of the card a ledger row brings in, '' when the row names none (footage arrives on its own layer)"""
+    e = seam.get('entry')
+    return str((e.get('selector') if isinstance(e, dict) else e) or '').strip() if isinstance(e, (dict, str)) else ''
 
 
 def run(ctx):
@@ -178,15 +209,34 @@ def run(ctx):
     if not film or not os.path.exists(film):
         res.append(('hold still', False, 'film not found'))
         return res
-    bad, warn, det = [], [], []
+    bad, warn, det, held = [], [], [], []
+    locked = str((ctx.get('cfg') or {}).get('product_camera') or '').strip().lower() == 'locked'
     for r in rows:
-        m = measure(film, r, cfg)
-        det.append('%s hold %.0f%% max %.2f%%/0.1s (allow %.1f)' % (r.get('id', '?'), 100 * float(r['hold']), m['hold_max'][1], m['allow']))
+        # v5.3: a row that leaves through a dissolve (a ledger row of type dissolve whose cut is this row's end) is measured up
+        # to the moment the window opens; without such a row nothing changes
+        end = next((float(w['t0']) for w in tl.get('seams') or [] if isinstance(w, dict) and w.get('type') == 'dissolve' and isinstance(w.get('t0'), (int, float))
+                    and isinstance(w.get('cut'), (int, float)) and abs(float(w['cut']) - float(r['t1'])) <= cfg['near']), None)
+        # v5.3: a card that arrives through a dissolve (a ledger row of type dissolve that names an entry and whose cut is this
+        # row's start) arrives inside the window, so 'moved before the hold' is measured from the moment the window opens. A
+        # footage row, and a row that starts on any other cut, is measured as before
+        start = None if r.get('footage') else next((float(w['t0']) for w in tl.get('seams') or [] if isinstance(w, dict) and w.get('type') == 'dissolve'
+                                                    and _entry(w) and _finite(w.get('t0')) and _finite(w.get('cut')) and float(w['t0']) < float(w['cut'])
+                                                    and abs(float(w['cut']) - float(r['t0'])) <= cfg['near']), None)
+        m = measure(film, r, cfg, until=end, since=start)
+        det.append('%s hold %.0f%% max %.2f%%/0.1s (allow %.1f%s%s)' % (r.get('id', '?'), 100 * float(r['hold']), m['hold_max'][1], m['allow'],
+                                                                       (', moved from the dissolve at %.2f s' % start) if start is not None else '',
+                                                                       (', to the dissolve at %.2f s' % end) if end is not None else ''))
+        if end is not None and not m['hold']:
+            warn.append('%s: the dissolve opens at %.2f s, before its hold begins — nothing was measured' % (r.get('id', '?'), end))
         if not m['ok']:
             bad.append('%s: %.2f%% change at %.2f s inside the hold (allow %.1f%% — background only; move earlier or raise bg with a reason)' % (r.get('id', '?'), m['hold_max'][1], m['hold_max'][0], m['allow']))
-        if not m['moved']:
+        if not m['moved'] and locked and r.get('footage'):
+            # v5.3: a locked camera shows the recorded screen whole and still, so a product shot that holds is not a slide
+            held.append('%s: a held product screen (nothing moved before the hold, max %.2f%%)' % (r.get('id', '?'), m['move_max']))
+        elif not m['moved']:
             warn.append('%s: nothing moved before the hold (max %.2f%%) — a slide, not a shot' % (r.get('id', '?'), m['move_max']))
-    d = ('%d holds still' % len(rows)) + ('  WARN ' + ' | '.join(warn) if warn else '') + '  [' + '; '.join(det)[:220] + ']'
+    d = (('%d holds still' % len(rows)) + ('  WARN ' + ' | '.join(warn) if warn else '') + ('  note: ' + ' | '.join(held) if held else '')
+         + '  [' + '; '.join(det)[:220] + ']')
     res.append(('hold still', not bad, ' | '.join(bad)[:400] if bad else d))
     return res
 
@@ -257,6 +307,70 @@ def selftest():
     ctx3 = {'film': film, 'fps': fps, 'dur': END, 'timeline': {'total': END}, 'project': tempfile.mkdtemp(prefix='hold_empty_'), 'cfg': {}, 'qa': {}}
     r3 = {n: (ok, d) for n, ok, d in run(ctx3)}
     check('no holds, no recreated beats: both gates pass with a note', r3['hold declared'][0] and r3['hold still'][0])
+    # v5.3: a segment that leaves through a dissolve. The card slides in for 1.5 s and sits; from 2.5 s to the cut at 3.0 s the
+    # next picture fades in over it. That mix is the join: the hold is measured up to the moment the window opens.
+    film2 = os.path.join(ctx3['project'], 'dissolve.mp4')
+    p = subprocess.Popen(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'gray', '-s', '%dx%d' % (W, H), '-r', str(fps), '-i', '-',
+                          '-c:v', 'libx264', '-crf', '17', '-pix_fmt', 'yuv420p', '-g', '30', film2], stdin=subprocess.PIPE)
+    nxt = np.full((H, W), 20, np.float32); nxt[30:150, 40:160] = 220
+    for k in range(int(4.0 * fps)):
+        t = k / fps
+        f = np.full((H, W), 20, np.float32)
+        x = int(20 + 160 * min(1.0, t / 1.5))            # a steady slide, so that its last part is still plainly motion
+        f[50:130, x:x + 90] = 200
+        mix = 0.0 if t < 2.5 else min(1.0, (t - 2.5) / 0.5)
+        p.stdin.write((f * (1 - mix) + nxt * mix).astype(np.uint8).tobytes())
+    p.stdin.close(); p.wait()
+    rowS = {'id': 'S', 't0': 0.0, 't1': 3.0, 'hold': 0.6}
+    dz = {'id': 'S->T', 'cut': 3.0, 't0': 2.5, 't1': 3.0, 'type': 'dissolve', 'technique': 'dissolve', 'dur': 0.5}
+    m0, m1 = measure(film2, rowS, cfg), measure(film2, rowS, cfg, until=2.5)
+    check('a dissolve at the end of a hold reads as motion when the whole hold is measured (%.2f%% at %.2f s)' % (m0['hold_max'][1], m0['hold_max'][0]), not m0['ok'] and m0['hold_max'][0] > 2.5)
+    check('measured up to the window the same hold is still (max %.2f%%)' % m1['hold_max'][1], m1['ok'] and m1['moved'] and m1['hold'] and max(t for t, _ in m1['hold']) <= 2.35 + 1e-6)
+    ctx4 = {'film': film2, 'fps': fps, 'dur': 4.0, 'timeline': {'total': 4.0, 'cuts': [3.0], 'holds': [rowS], 'shots': [], 'seams': [dz]}, 'project': ctx3['project'], 'cfg': {}, 'qa': {}}
+    r4 = {n: (ok, d) for n, ok, d in run(ctx4)}
+    check('run(): a hold that ends on a ledger dissolve passes hold still, and the row says where it stopped measuring',
+          r4['hold declared'][0] and r4['hold still'][0] and 'to the dissolve at 2.50 s' in r4['hold still'][1], r4['hold still'][1])
+    r5 = {n: (ok, d) for n, ok, d in run(dict(ctx4, timeline=dict(ctx4['timeline'], seams=[])))}
+    check('run(): without the dissolve row the same film fails as before', not r5['hold still'][0] and 'S:' in r5['hold still'][1], r5['hold still'][1])
+    r6 = {n: (ok, d) for n, ok, d in run(dict(ctx4, timeline=dict(ctx4['timeline'], holds=[dict(rowS, hold=0.35)])))}
+    check('run(): motion before the window opens is still caught', not r6['hold still'][0] and 'S:' in r6['hold still'][1], r6['hold still'][1])
+    r7 = {n: (ok, d) for n, ok, d in run(dict(ctx4, timeline=dict(ctx4['timeline'], holds=[dict(rowS, t0=1.9)])))}
+    check('run(): a hold that begins after the window opens is named, not passed in silence', r7['hold still'][0] and 'nothing was measured' in r7['hold still'][1], r7['hold still'][1])
+    E, _ = check_plan([{'id': 'clip', 't0': 0.0, 't1': 3.0, 'hold': 0.6, 'footage': True}], [], [dz], cfg)
+    check('a footage hold ending on a dissolve row is allowed by the plan', not E, E)
+    # v5.3: a card that arrives through a dissolve. In the same film the next picture fades in from 2.5 s to the cut at 3.0 s
+    # and then sits: its arrival is inside the window, so 'moved before the hold' is measured from the moment the window opens.
+    rowT = {'id': 'T', 't0': 3.0, 't1': 4.0, 'hold': 0.6}
+    dzT = dict(dz, entry={'selector': '#T'})
+    mT0, mT1 = measure(film2, rowT, cfg), measure(film2, rowT, cfg, since=2.5)
+    check('a card that arrives through a dissolve: from its cut nothing moved (max %.2f%%), from the opening of the window its arrival is seen (max %.2f%%)'
+          % (mT0['move_max'], mT1['move_max']), not mT0['moved'] and mT1['moved'] and mT0['ok'] and mT1['ok'] and mT0['hold'] and mT0['hold'] == mT1['hold'])
+
+    def still_of(holds, seams):
+        return {n: (ok, d) for n, ok, d in run(dict(ctx4, timeline=dict(ctx4['timeline'], holds=holds, seams=seams)))}['hold still']
+    r11 = still_of([rowT], [dzT])
+    check('run(): a card whose hold row starts on the cut of a ledger dissolve that names it as the entry is not called a slide, and the row says from where it measured',
+          r11[0] and 'WARN' not in r11[1] and 'a slide' not in r11[1] and 'moved from the dissolve at 2.50 s' in r11[1], r11[1])
+    others = [still_of([rowT], [dz]),                                   # a dissolve that names no entry: footage arrives on its own layer
+              still_of([rowT], [dict(dzT, type='cut')]),                # the row is not a dissolve
+              still_of([rowT], [dict(dzT, cut=3.4, t0=2.9, t1=3.4)]),   # the dissolve does not end on this row's start
+              still_of([rowT], [dict(dzT, t0=float('nan'))]),           # a window that opens at no time at all
+              still_of([dict(rowT, footage=True)], [dzT])]              # a footage shot is not a card
+    check('run(): a row that does not start on such a cut is measured as before (no entry, not a dissolve, another cut, a time that is not a number, a footage row)',
+          all(ok and 'WARN T: nothing moved before the hold' in d and 'a slide, not a shot' in d and 'moved from the dissolve' not in d for ok, d in others), [d for _, d in others])
+    # v5.3: a product shot of a locked film that holds. The camera shows the recorded screen whole and still, so nothing moves
+    # before its hold: a held product screen, not a slide. Without the key, and on a recreated card, the WARN stands.
+    still = {'id': 'page', 't0': 2.6, 't1': 4.0, 'hold': 0.6, 'footage': True}        # the first film once its card has landed: only the background drifts
+    ctx5 = {'film': film, 'fps': fps, 'dur': END, 'timeline': {'total': END, 'holds': [still], 'shots': [], 'seams': []}, 'project': ctx3['project'], 'cfg': {}, 'qa': {}}
+    r8 = {n: (ok, d) for n, ok, d in run(dict(ctx5, cfg={'product_camera': 'locked'}))}
+    check('run(): on a locked film a product shot in which nothing moved is a held product screen: noted, no WARN',
+          r8['hold still'][0] and 'note: page: a held product screen' in r8['hold still'][1] and 'WARN' not in r8['hold still'][1] and 'a slide' not in r8['hold still'][1],
+          r8['hold still'][1])
+    r9 = {n: (ok, d) for n, ok, d in run(ctx5)}
+    r10 = {n: (ok, d) for n, ok, d in run(dict(ctx5, cfg={'product_camera': 'locked'}, timeline=dict(ctx5['timeline'], holds=[dict(still, footage=False)])))}
+    check('run(): without the key the same shot is warned of as a slide, as before; so is a recreated card on a locked film',
+          all(r['hold still'][0] and 'WARN page: nothing moved before the hold' in r['hold still'][1] and 'a slide, not a shot' in r['hold still'][1]
+              and 'held product screen' not in r['hold still'][1] for r in (r9, r10)), (r9['hold still'][1], r10['hold still'][1]))
     shutil.rmtree(tmp, ignore_errors=True); shutil.rmtree(ctx3['project'], ignore_errors=True)
     print('\n%s  (%d failed)' % ('SELFTEST PASS' if not fails else 'SELFTEST FAILED', fails))
     return fails

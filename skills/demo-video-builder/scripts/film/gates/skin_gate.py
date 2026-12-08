@@ -11,7 +11,8 @@ Gates (GATE_NAMES, in order):
                    techniques, when_to_use non-empty. PASS 'scene defaults' when no skin is configured.
   skin tokens      every design token the scene uses — `var(--x)` in CSS / inline styles / JS strings — is one of the
                    skin's token ids (plus library-owned prefixes --glass-*, --cap-*, --ovl-* and qa.json
-                   "skin_extra_tokens"). A token the scene declares in :root but the skin does not know is listed.
+                   "skin_extra_tokens"; v5.3: plus the three properties the footage lane defines for its marker,
+                   --hl-mark, --hl-line and --p). A token the scene declares in :root but the skin does not know is listed.
                    FAIL with a skin; without one the house set (templates/skin_tokens.example.json) is the reference
                    and unknown tokens are a WARN (v4 scenes keep passing).
   review lock      STORYBOARD.md's ## Locked section carries the sign-off tools/review_pack.py --lock writes
@@ -21,6 +22,7 @@ Gates (GATE_NAMES, in order):
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 
@@ -31,6 +33,9 @@ sys.path.insert(0, os.path.join(FILM_DIR, 'tools'))
 GATE_NAMES = ['skin check', 'skin tokens', 'palette tones', 'review lock']
 TONES = ('black', 'mid', 'live', 'warm')
 LIB_PREFIXES = ('--glass-', '--cap-', '--ovl-', '--hud-', '--cursor-')      # tokens the libraries install themselves
+# v5.3: the properties the footage lane defines for its own marker (lib/footage.js): the colour of a mark, the colour
+# of an underline and how far the marker is drawn. A scene that carries the lane's marker rules names them; they are not skin tokens
+LANE_PROPS = ('--hl-mark', '--hl-line', '--p')
 STRIP = lambda s: re.sub(r'(?m)//[^\n]*', ' ', re.sub(r'/\*.*?\*/|<!--.*?-->', ' ', s, flags=re.S))
 
 
@@ -50,8 +55,9 @@ def used_tokens(text):
 
 
 def token_findings(used, declared, skin_ids, extra=()):
-    """(unknown_used, unknown_declared) against the skin's ids; library prefixes and extras are allowed."""
-    allowed = set('--' + k for k in skin_ids) | set(extra)
+    """(unknown_used, unknown_declared) against the skin's ids; library prefixes, the footage lane's marker
+    properties and extras are allowed."""
+    allowed = set('--' + k for k in skin_ids) | set(extra) | set(LANE_PROPS)
     ok = lambda t: t in allowed or t.startswith(LIB_PREFIXES)
     return sorted(t for t in used if not ok(t)), sorted(t for t in declared if not ok(t))
 
@@ -236,6 +242,15 @@ def _selftest():
     check('pure white ink + missing gold fail the check', not R['skin check'][0] and 'pure' in R['skin check'][1] and 'missing' in R['skin check'][1], R['skin check'][1])
     check('token outside the skin fails, declared unknown listed', not R['skin tokens'][0] and '--neon-pink' in R['skin tokens'][1] and '--mystery' in R['skin tokens'][1], R['skin tokens'][1])
     check('review_lock require: unsigned fails', not R['review lock'][0], R['review lock'][1])
+    # v5.3: a scene that carries the footage lane's marker rules names the lane's three properties; they are not skin tokens
+    marker = ('<style>.hl.mark{background:var(--hl-mark,#FFCD46);clip-path:inset(-2px calc((1 - var(--p,0)) * 100%) -2px -2px round 3px)}\n'
+              '.hl.line::after{background:var(--hl-line,#F2D894);width:calc(var(--p,0) * 100%)}\n:root{--hl-mark:#FFD84D}</style>')
+    sm, sx = os.path.join(tmp, 'scenes', 'marker.html'), os.path.join(tmp, 'scenes', 'marker_other.html')
+    open(sm, 'w', encoding='utf-8').write(scene + marker); open(sx, 'w', encoding='utf-8').write(scene + marker.replace('--hl-line', '--hl-glow'))
+    R = {n: (o, d) for n, o, d in run(dict(base, scene_html=sm))}
+    check("the lane's marker properties (--hl-mark, --hl-line, --p) pass", R['skin tokens'][0] and 'not in the skin' not in R['skin tokens'][1] and 'unknown to the skin' not in R['skin tokens'][1], R['skin tokens'][1])
+    R = {n: (o, d) for n, o, d in run(dict(base, scene_html=sx))}
+    check('a property of another name beside them still fails', not R['skin tokens'][0] and "not in the skin ['--hl-glow']" in R['skin tokens'][1], R['skin tokens'][1])
     open(os.path.join(tmp, 'STORYBOARD.md'), 'a', encoding='utf-8').write('')
     txt = open(os.path.join(tmp, 'STORYBOARD.md'), encoding='utf-8').read().replace('- beat order\n', '- beat order\n- signed off by: Reviewer\n- signed off date: 2026-01-02\n')
     open(os.path.join(tmp, 'STORYBOARD.md'), 'w', encoding='utf-8').write(txt)
@@ -252,7 +267,14 @@ def _selftest():
             check('shipped skins/%s' % name, r[1], r[2])
     u, d = used_tokens('a{color:var(--x)} b{--y:1} /* var(--z) */')
     check('used_tokens pure (comments ignored)', u == {'--x'} and d == {'--y'})
-    print('\n%s  (%.1f s)  %s' % ('SELFTEST PASS' if ok else 'SELFTEST FAIL', time.time() - T0, tmp))
+    if ok:                                                # the scratch folder goes after a clean run; a failed row keeps it and prints where it is
+        for _ in range(3):                                # tried again when another program still holds one of its files
+            shutil.rmtree(tmp, ignore_errors=True)
+            if not os.path.exists(tmp):
+                break
+            time.sleep(0.3)
+        check('the scratch folder is removed after a clean run', not os.path.exists(tmp))
+    print('\n%s  (%.1f s)  %s' % ('SELFTEST PASS' if ok else 'SELFTEST FAIL', time.time() - T0, 'scratch folder removed' if ok else 'the scratch folder is kept: ' + tmp))
     return 0 if ok else 1
 
 

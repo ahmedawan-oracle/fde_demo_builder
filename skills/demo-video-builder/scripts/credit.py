@@ -107,19 +107,48 @@ def _end_is_dark(path, w, h, dur):
     return lum[1] < 128
 
 
+def colour_tool():
+    """tools/colour.py, the delivery colour policy: in tools/ beside this file (a film project), beside this file (a v1 or
+    v2 project), or in film/tools/ (the plugin tree). Loaded by its path. None in a project scaffolded before 5.3 that has
+    no copy: the stamp then runs with the 5.2.6 arguments."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for d in (os.path.join(here, "tools"), here, os.path.join(here, "film", "tools")):
+        p = os.path.join(d, "colour.py")
+        if os.path.exists(p):
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("film_colour_policy", p)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+    return None
+
+
 def stamp(src, dst):
     w, h, dur = _probe(src)
     secs = min(CREDIT_SECS, max(1.5, dur * 0.5))
     st = max(0.0, dur - secs)
     x, y, _, _ = box(w, h)
+    col = colour_tool()
     with tempfile.TemporaryDirectory() as td:
         png = overlay_png(w, h, _end_is_dark(src, w, h, dur), os.path.join(td, "credit.png"))
-        fc = ("[1:v]format=rgba,fade=t=in:st=%.3f:d=%.2f:alpha=1[c];"
-              "[0:v][c]overlay=%d:%d:enable='gte(t,%.3f)':eof_action=pass:format=auto,format=yuv420p[v]"
-              % (st, CREDIT_FADE, x, y, st))
-        cmd = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", src, "-loop", "1", "-t", "%.3f" % dur, "-i", png,
+        if col:      # the film is brought onto the colour policy, the credit is converted to it, the result is tagged
+            ovl, ex, ey = col.overlay_rgba(x, y)      # the line in the film's colours, placed so that it lands on its exact pixel
+            fc = ("[1:v]format=rgba,fade=t=in:st=%.3f:d=%.2f:alpha=1,%s[c];"
+                  "[0:v]%s[m];[m][c]overlay=%d:%d:enable='gte(t,%.3f)':eof_action=pass:format=yuv420,%s[v]"
+                  % (st, CREDIT_FADE, ovl, col.head("video", src=src), ex, ey, st, col.finish()))
+        else:
+            fc = ("[1:v]format=rgba,fade=t=in:st=%.3f:d=%.2f:alpha=1[c];"
+                  "[0:v][c]overlay=%d:%d:enable='gte(t,%.3f)':eof_action=pass:format=auto,format=yuv420p[v]"
+                  % (st, CREDIT_FADE, x, y, st))
+        # The credit picture runs one second longer than the film. ffmpeg reads the looped picture at 25 frames a second,
+        # and with a stream of the film's own length its last picture can end before the film's last frame: that frame
+        # then came out without the credit (measured on 18 lengths in a row at 30 frames a second: 9 of them, the 54.37 s
+        # sample film among them). The film still decides the length: the overlay passes the film's frames and no more.
+        # A film whose last frame carried the credit is stamped as before, byte for byte. Without the colour tool (a
+        # project scaffolded before 5.3) the 5.2.6 arguments are kept word for word.
+        cmd = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", src, "-loop", "1", "-t", "%.3f" % (dur + 1.0 if col else dur), "-i", png,
                "-filter_complex", fc, "-map", "[v]", "-map", "0:a?", "-c:v", "libx264", "-preset", "medium",
-               "-crf", "17", "-pix_fmt", "yuv420p", "-c:a", "copy", "-metadata", "comment=" + CREDIT_TEXT,
+               "-crf", "17"] + (col.enc() if col else ["-pix_fmt", "yuv420p"]) + ["-c:a", "copy", "-metadata", "comment=" + CREDIT_TEXT,
                "-metadata", "description=" + TAG, "-movflags", "+faststart", dst]
         subprocess.run(cmd, check=True)
     print("credit stamped: last %.1f s  ->  %s" % (secs, dst))

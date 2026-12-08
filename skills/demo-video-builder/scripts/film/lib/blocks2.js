@@ -20,7 +20,7 @@
 
    Honesty: blocks are for RECREATED cards, call-outs and openers. They frame, transition between or sit beside
    product footage; they never recolour, warp or grain the product pixels (BL2.flash passes over footage only inside
-   the cut window, ≤ 0.5 s). Fictional content only in examples ("Acme"). Reference: references/blocks2.md. */
+   the cut window, ≤ 0.5 s). Fictional content only in examples ("Acme"). Reference: references/story-blocks.md. */
 (function (root) {
   'use strict';
   const M = root.MOTION;
@@ -448,7 +448,7 @@
 
   /* ============================================================ chatReveal ===================================== */
   /* BL2.chatReveal(host, { id='chat', start | land, end, exit, question, answer (string | string[]), send?, answerEnd?,
-                           receipt?, seed, cps=[55,90], width=560, grow=0.6 })
+                           receipt?, seed, cps=[55,90], width=560, grow=0.6, caret? })
      A neutral chat shell. The card arrives at the composer's own height (the thread is folded to 0) and GROWS to its
      full height over `grow` s power3.out from the send (grow: 0 keeps the old fixed-height box) — an empty 150 px thread
      above a typing composer read as a frozen plate for the three seconds before the first bubble. The question types in the composer at human word-chunk rhythm (55–90 c/s, pauses after
@@ -457,9 +457,20 @@
      0.09 s apart, integer cycles) die the frame the stream starts (send + 0.633 s); answer words stream with seeded
      gaps 0–367 ms (15 % zero bursts), each word fading in 0.12 s and inking grey → ink over 0.267 s; `answerEnd`
      (local) compresses the stream so the last word lands there; LAND = that word. An optional receipt line lands
-     0.467 s later. */
+     0.467 s later.
+     caret: 'text' (v5.3) puts the caret directly after the last typed character: at the left edge of the field before
+     the first key, after the last character while the question types (a typed space counts) and after the whole
+     question until the send clears the field. The send button stays at the right end of the field. Without the
+     option the typed span takes the whole width of the field, so the caret stands at its right end, beside the send
+     button, for the whole typing: that is what the block drew on 5.2.6, and it still draws it, pixel for pixel. The
+     option adds the class b2-chat-caret-text to the composer and its two rules are written under that class, so no
+     rule of a card without the option changes. It is meant for a question that stays on one line in the composer: a
+     question that wraps fills the field, and the caret then stands at the right end as it does without the option.
+     Any other value of `caret` throws when the block is built. */
   function chatReveal(host, o) {
     o = Object.assign({ id: 'chat', question: 'Which shifts drove the unreconciled hours last quarter?', answer: ['Three night shifts at the Acme Riverside plant account for 23.75 of the 31 unreconciled hours.'], width: 560, grow: 0.6 }, o || {});
+    if (o.caret != null && o.caret !== 'text') throw new Error("BL2.chatReveal: caret is 'text' (the caret follows the typed text) or is left out, not " + JSON.stringify(o.caret));
+    const caretText = o.caret === 'text';   // v5.3, opt-in: without it the DOM and every rule that applies to it are those of 5.2.6
     const rnd = M.rng(seedOf(o, o.id));
     const el = mk('div', 'b2 b2-chat', host); el.style.width = o.width + 'px';
     const thread = mk('div', 'b2-chat-thread', el);
@@ -468,7 +479,7 @@
     const paras = (Array.isArray(o.answer) ? o.answer : [o.answer]).map(p => mk('p', 'b2-chat-a', thread));
     const words = []; paras.forEach((p, pi) => { (Array.isArray(o.answer) ? o.answer : [o.answer])[pi].split(' ').forEach((w, i) => { if (i) p.appendChild(document.createTextNode(' ')); words.push(mk('span', 'b2-chat-w', p, w)); }); });
     const rline = o.receipt ? mk('div', 'b2-chat-receipt', thread, o.receipt) : null;
-    const composer = mk('div', 'b2-chat-composer', el); const typed = mk('span', 'b2-chat-typed', composer); const caret = mk('span', 'b2-caret', composer); const sendBtn = mk('span', 'b2-chat-send', composer, '<svg viewBox="0 0 24 24"><path d="M4 12 H19 M13 6 L19 12 L13 18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>');
+    const composer = mk('div', caretText ? 'b2-chat-composer b2-chat-caret-text' : 'b2-chat-composer', el); const typed = mk('span', 'b2-chat-typed', composer); const caret = mk('span', 'b2-caret', composer); const sendBtn = mk('span', 'b2-chat-send', composer, '<svg viewBox="0 0 24 24"><path d="M4 12 H19 M13 6 L19 12 L13 18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>');
     /* schedule */
     const typeAt = 0.4, qs = humanTimes(o.question, rnd, { cps: o.cps }), tDone = typeAt + qs.total;
     const send = o.send !== undefined ? o.send : tDone + 0.167, dotsAt = send + N.dotsAt, streamAt = send + N.streamAt;
@@ -611,6 +622,8 @@
 .b2-chat-typed{flex:1 1 auto;white-space:pre-wrap}
 .b2-chat-send{width:30px;height:30px;border-radius:8px;background:${T.coral};color:${T.black};display:inline-flex;align-items:center;justify-content:center;transform-origin:50% 50%}
 .b2-chat-send svg{width:18px;height:18px}
+.b2-chat-caret-text .b2-chat-typed{flex:0 1 auto}
+.b2-chat-caret-text .b2-chat-send{margin-left:auto}
 .b2-acard{background:rgba(5,22,28,.72);border:1px solid rgba(129,169,171,.26);border-radius:14px;padding:22px 24px 20px;transform-origin:50% 50%;display:flex;flex-direction:column;gap:14px;box-shadow:0 24px 60px rgba(5,22,28,.4)}
 .b2-acard-title{font:400 26px/1.2 ${T.title};color:${T.ink}}
 .b2-acard-caveat{display:flex;gap:10px;align-items:flex-start;font:400 16px/1.4 ${T.body};color:${T.gold}}

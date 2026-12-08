@@ -1,19 +1,28 @@
 {
  "_doc": [
-  "seams.json for the booth-trailer template — the vector ledger: one row per CUT (seam:true hand-offs stay out).",
-  "Kinds allowed in this template: cut-the-curve (the current, leftward) on every ordinary cut; ONE zoom-through (z+1) for the",
-  "entry into the product (title -> demo); ONE gl accent (flashWhite, cause impact) into the proof card. Nothing else: no",
-  "inverse zoom-through, no rack-focus, no waterfall, no second gl row. The seam gate measures each row on the rendered film.",
+  "seams.json for the booth-trailer template: the ledger of joins, one row per cut (seam:true hand-offs stay out).",
+  "The film sets product_camera locked: the product screen is shown whole and never moves, so a join that touches it is one of",
+  "two kinds, and the seam lint refuses any row that scales or moves the footage layer (references/joins-and-page-fades.md).",
+  "  dissolve  {\"type\": \"dissolve\", \"technique\": \"dissolve\", \"dur\": 0.5}: for dur seconds that END on the cut the incoming",
+  "            picture fades in over the opaque outgoing one; nothing moves. For a change of surface, a time skip, and between",
+  "            a card and the product. exit.selector names a card that leaves, entry.selector a card that arrives; a side with",
+  "            no selector is the footage lane, which lib/footage.js draws.",
+  "  cut       {\"type\": \"plain\", \"technique\": \"cut\"}: a plain cut inside a run, the same surface continuing. No window.",
+  "Used here: title -> demo is a dissolve (a card to the product), demo -> answer a cut (one surface, the take goes on; make it",
+  "a dissolve when the wait for the answer is skipped). Card to card keeps the card technique, cut-the-curve on the current",
+  "(leftward). ONE gl accent (flashWhite, cause impact) brings in the proof card. Nothing else.",
   "cut = seconds or a cue expression: P.<phase>, P.<phase>_end, wt(<phase>,<word>[,n]), arithmetic. Phases match STORYBOARD.md.",
   "A gl row has no exit/entry vectors: the two sides are textures and the window (dur, split before/after the cut) IS the",
   "transition. dur 0.1-0.5 s; never between two product screens (here: footage -> recreated card).",
-  "Fictional Acme sample; the scene's layer ids follow film.example.html (#titleCard, #camera, #camera-in, #proofCard, #closeCard)."
+  "A card that leaves through a dissolve fades during its last half second: end its hold row where the dissolve opens",
+  "(FILM.holds t1 = the cut - dur).",
+  "Fictional Acme sample; the scene's layer ids follow film.example.html (#hookCard, #titleCard, #proofCard, #closeCard)."
  ],
  "template": "booth-trailer",
  "current": "x-1",
  "fps": 30,
  "stage": [1280, 720],
- "allowed": ["cut-the-curve", "zoom-through", "gl:flashWhite"],
+ "allowed": ["cut-the-curve", "dissolve", "cut", "gl:flashWhite"],
  "seams": [
   {
    "id": "hook->title",
@@ -26,19 +35,19 @@
   {
    "id": "title->demo",
    "cut": "P.demo",
-   "technique": "zoom-through",
+   "type": "dissolve",
+   "technique": "dissolve",
+   "dur": 0.5,
    "cause": "chapter",
    "act": "demo",
-   "exit": {"selector": "#titleCard", "axis": "z", "dir": 1},
-   "entry": {"selector": "#camera", "axis": "z", "dir": 1}
+   "exit": {"selector": "#titleCard"}
   },
   {
    "id": "demo->answer",
    "cut": "P.answer",
-   "technique": "cut-the-curve",
-   "act": "demo",
-   "exit": {"selector": "#camera", "axis": "x", "dir": -1},
-   "entry": {"selector": "#camera-in", "axis": "x", "dir": -1}
+   "type": "plain",
+   "technique": "cut",
+   "act": "demo"
   },
   {
    "id": "answer->proof",

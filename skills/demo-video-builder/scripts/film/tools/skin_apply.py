@@ -261,7 +261,8 @@ def selftest():
         assert res['props']['--black'] == '#F4F1EA' and res['props']['--paper'] == '#F4F1EA' and res['props']['--ink'] == '#1C1815', res['props']
         assert res['props']['--title-size'] == '64px' and res['props']['--density'] == 'booth' and res['attrs']['data-skin-density'] == 'booth', res
         assert res['attrs']['data-skin'] == 'paper' and res['attrs']['data-skin-ground'] == 'light' and res['name'] == 'paper', res['attrs']
-        assert res['title'] == 'Authored title' and res['sub'].startswith('From an analyst') and res['bound'] == 2, res   # logo null → not bound
+        own_sub = token(load_skin(paper), 'subtitle')                       # the skin's own words are read from it, not repeated here
+        assert res['title'] == 'Authored title' and own_sub and res['sub'] == own_sub and res['bound'] == 2, res   # logo null → not bound
         assert set(css_vars(load_skin(paper))) == {'--' + k for k in ('paper', 'paper2', 'ink', 'ink-soft', 'muted', 'accent', 'gold', 'black', 'title-font', 'body-font', 'title-size', 'density')}
         # a dark skin keeps a dark plate; switching skins rewrites the same lines once more
         r3 = apply(td, 'skins/harbor.json')

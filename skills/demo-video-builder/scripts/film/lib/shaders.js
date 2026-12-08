@@ -1,4 +1,6 @@
 /* shaders.js — GL: a WebGL2 layer for a clock-driven film. window.GL.
+   The numbers of the vignette pass are ported from third-party code under the Apache License 2.0: see the
+   NOTICE.md of the FDE Demo Builder plugin.
 
    What it is for
      Two pictures in, one picture out, at a progress u the scene computes from the film clock. The pictures are

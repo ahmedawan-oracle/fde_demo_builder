@@ -1,0 +1,104 @@
+{
+ "_doc": [
+  "seams.json for the pitch template: the ledger of joins, one row per cut.",
+  "The film sets product_camera locked: the product screen is shown whole and never moves, so a join that touches it is one of",
+  "two kinds, and the seam lint refuses any row that scales or moves the footage layer (references/joins-and-page-fades.md).",
+  "  dissolve  {\"type\": \"dissolve\", \"technique\": \"dissolve\", \"dur\": 0.5}: for dur seconds that END on the cut the incoming",
+  "            picture fades in over the opaque outgoing one; nothing moves. For a change of surface, a time skip, and between",
+  "            a card and the product. exit.selector names a card that leaves, entry.selector a card that arrives; a side with",
+  "            no selector is the footage lane, which lib/footage.js draws.",
+  "  cut       {\"type\": \"plain\", \"technique\": \"cut\"}: a plain cut inside a run, the same surface continuing. No window.",
+  "Used here: a dissolve into the one product beat (name -> how) and out of it (how -> r1). Every other row joins two cards and",
+  "keeps the card technique, cut-the-curve on the current (leftward). No gl rows.",
+  "cut = seconds or a cue expression: P.<phase>, P.<phase>_end, wt(<phase>,<word>[,n]), arithmetic. Phases match STORYBOARD.md.",
+  "The product beat is one recorded shot, so it has a join on each side and no hand-off row.",
+  "A card that leaves through a dissolve fades during its last half second: end its hold row where the dissolve opens",
+  "(FILM.holds t1 = the cut - dur). A card that arrives through one is drawn from dur before its cut: start its block there.",
+  "Fictional Acme sample; the layer ids are the names this template suggests for the scene's layers (#hookCard, #gapCard, #nameCard,",
+  "#r1Card, #r2Card, #r3Card, #startCard, #closeCard, #lockupCard)."
+ ],
+ "template": "pitch",
+ "current": "x-1",
+ "fps": 30,
+ "stage": [1280, 720],
+ "allowed": ["cut-the-curve", "dissolve"],
+ "seams": [
+  {
+   "id": "hook->gap",
+   "cut": "P.gap",
+   "technique": "cut-the-curve",
+   "act": "open",
+   "exit": {"selector": "#hookCard", "axis": "x", "dir": -1},
+   "entry": {"selector": "#gapCard", "axis": "x", "dir": -1}
+  },
+  {
+   "id": "gap->name",
+   "cut": "P.name",
+   "technique": "cut-the-curve",
+   "act": "open",
+   "exit": {"selector": "#gapCard", "axis": "x", "dir": -1},
+   "entry": {"selector": "#nameCard", "axis": "x", "dir": -1}
+  },
+  {
+   "id": "name->how",
+   "cut": "P.how",
+   "type": "dissolve",
+   "technique": "dissolve",
+   "dur": 0.5,
+   "cause": "chapter",
+   "act": "how-it-works",
+   "exit": {"selector": "#nameCard"}
+  },
+  {
+   "id": "how->r1",
+   "cut": "P.r1",
+   "type": "dissolve",
+   "technique": "dissolve",
+   "dur": 0.5,
+   "cause": "chapter",
+   "act": "results",
+   "entry": {"selector": "#r1Card"}
+  },
+  {
+   "id": "r1->r2",
+   "cut": "P.r2",
+   "technique": "cut-the-curve",
+   "act": "results",
+   "exit": {"selector": "#r1Card", "axis": "x", "dir": -1},
+   "entry": {"selector": "#r2Card", "axis": "x", "dir": -1}
+  },
+  {
+   "id": "r2->r3",
+   "cut": "P.r3",
+   "technique": "cut-the-curve",
+   "act": "results",
+   "exit": {"selector": "#r2Card", "axis": "x", "dir": -1},
+   "entry": {"selector": "#r3Card", "axis": "x", "dir": -1}
+  },
+  {
+   "id": "r3->start",
+   "cut": "P.start",
+   "technique": "cut-the-curve",
+   "cause": "chapter",
+   "act": "how-it-starts",
+   "exit": {"selector": "#r3Card", "axis": "x", "dir": -1},
+   "entry": {"selector": "#startCard", "axis": "x", "dir": -1}
+  },
+  {
+   "id": "start->close",
+   "cut": "P.close",
+   "technique": "cut-the-curve",
+   "act": "close",
+   "exit": {"selector": "#startCard", "axis": "x", "dir": -1},
+   "entry": {"selector": "#closeCard", "axis": "x", "dir": -1}
+  },
+  {
+   "id": "close->lockup",
+   "cut": "P.lockup",
+   "technique": "cut-the-curve",
+   "act": "close",
+   "exit": {"selector": "#closeCard", "axis": "x", "dir": -1},
+   "entry": {"selector": "#lockupCard", "axis": "x", "dir": -1}
+  }
+ ]
+}

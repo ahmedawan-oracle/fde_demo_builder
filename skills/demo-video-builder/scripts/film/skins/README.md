@@ -31,7 +31,7 @@ and its sheet drawn with `tools/brand_kit.py --from-skin skins/<name>.json`. All
 | medium | 0.40 s power4.out | 0.30 s power2.in | 0.5 s · 0.06 s | 1.1 s, ×1.4–1.8 | 2.0 s | ≤ once per 8 s |
 | high | 0.25 s expo.out | 0.20 s power3.in | 0.4 s · 0.04 s | 0.9 s, ×1.5–2.0 | 1.5 s | ≤ once per 8 s |
 
-The numbers sit inside the doctrine: a single entry ≤ 0.8 s, exit ≈ 75 % of the entry, a stagger finishes inside 0.5 s with
+The numbers sit inside the doctrine: a single entry ≤ 0.8 s, an exit shorter than its entrance (in these skins 75 to 80 % of it), a stagger finishes inside 0.5 s with
 0.04–0.08 s per item, a push lasts 0.9–2.0 s and lands ×1.3–×2.0, the dwell after it is ≥ 1 s. `brand_kit.py check` fails a skin
 that leaves these ranges.
 

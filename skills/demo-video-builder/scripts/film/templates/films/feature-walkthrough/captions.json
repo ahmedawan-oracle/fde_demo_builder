@@ -1,9 +1,11 @@
 {
  "_doc": [
   "captions.json for the feature-walkthrough template -> copy to scenes/captions.json (new-film does this).",
-  "Lane style broadcast (the skin's captions.style: skins/meridian-dark.json); the chapter lines (hook, recap) kinetic; the hero",
-  "question of feature one karaoke; result cards and the title/close drop (their words are already on screen).",
-  "The keystroke pill (lib/hud.js) sits at bottom 170 stage px, the lane below it: keep maxWords 6 so neither crowds the other.",
+  "Lane style broadcast (the skin's captions.style: skins/meridian-dark.json). The burned-in lane shows the two chapter lines, 'hook' and 'recap', in kinetic: each is spoken over a card that does not print the sentence.",
+  "Every other phase is 'drop'. 'title', 'r1' and 'r2' are cards whose words or figures are already on screen. 'close' is spoken over the lockup, which prints the feature set's name and not the line: the lockup is the film's one still read and a walkthrough is watched with the sound on, so the line is not burned in. 'f1': the presenter types the question on the product screen as it is spoken, so the typed line is its own caption. 'f2': the page scrolls under the lane. 'f3': the answer arrives on the product screen while the presenter speaks, so the lane would lie on the product's own text.",
+  "A caption burned in over a recorded screen lies on a blank part of that screen, like every other overlay there, or its phase is 'drop'; a phase whose words the screen itself spells out is 'drop' as well. The lane takes at most the middle four fifths of the width, between 75 % and 90 % of the height. Put a feature beat back on the rail only when its screen is blank there for the whole beat, and say where that blank band is on the beat's caption line in STORYBOARD.md.",
+  "A dropped phase keeps its groups in out/caption_groups.json. The caption files the build writes hold the lines the lane shows; `python tools/captions_srt.py out/caption_groups.json out/<film>.all.srt --vtt out/<film>.all.vtt --all` writes every line, the dropped ones too.",
+  "The keystroke pill (lib/hud.js) sits at bottom 170 stage px, above the lane. With the feature beats dropped the two do not meet; if a feature beat goes back on the rail, keep maxWords 6 so neither crowds the other. No karaoke phase is left: the hero question is typed on the screen itself.",
   "Everything here is fictional (Acme). Keep this file in qa.json 'authored'."
  ],
  "template": "feature-walkthrough",
@@ -15,11 +17,11 @@
  "phases": {
   "hook": {"fate": "rail", "style": "kinetic"},
   "title": "drop",
-  "f1": {"fate": "rail", "style": "karaoke"},
+  "f1": "drop",
   "r1": "drop",
-  "f2": {"fate": "rail", "style": "broadcast"},
+  "f2": "drop",
   "r2": "drop",
-  "f3": {"fate": "rail", "style": "broadcast"},
+  "f3": "drop",
   "recap": {"fate": "rail", "style": "kinetic"},
   "close": "drop"
  },

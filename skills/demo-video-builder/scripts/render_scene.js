@@ -32,9 +32,14 @@ if (!SCENE || !VO || !OUT) {
   console.error('usage: node render_scene.js <scene.html> <vo.mp3> <out.mp4>');
   process.exit(1);
 }
-const VF = 'scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p';
-const ENC = ['-c:v', 'libx264', '-preset', 'medium', '-crf', '20', '-pix_fmt', 'yuv420p', '-r', '30',
-             '-c:a', 'aac', '-ar', '44100', '-ac', '2'];
+// The delivery colour policy lives in colour.py (copied beside this script by /new-broll): it names the filter that brings the
+// recording to BT.709 limited range and the encoder's colour arguments. A project scaffolded before 5.3 has no colour.py and
+// keeps the 5.2.6 arguments.
+const colourFor = src => {
+  const tool = path.join(__dirname, 'colour.py');
+  if (!fs.existsSync(tool)) return { head: '', scale: 'scale=1920:1080:force_original_aspect_ratio=decrease', finish: 'format=yuv420p', enc: ['-pix_fmt', 'yuv420p'] };
+  return JSON.parse(execFileSync('python', [tool, 'args', 'video', '--src', src, '--w', '1920', '--h', '1080', '--extra', 'force_original_aspect_ratio=decrease', '--json']).toString());
+};
 const dur = f => parseFloat(execFileSync('ffprobe',
   ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', f]).toString().trim());
 
@@ -54,9 +59,12 @@ const dur = f => parseFloat(execFileSync('ffprobe',
   await new Promise(r => setTimeout(r, (d + 2.4) * 1000));          // VO + fade-out tail
   await rec.stop(); await b.close();
   // adelay=450 must equal the scene's DELAY=0.45 — that pair is the sync contract.
+  const COLOUR = colourFor(raw);
+  const VF = [COLOUR.head, COLOUR.scale, 'pad=1920:1080:(ow-iw)/2:(oh-ih)/2', 'setsar=1', 'fps=30', COLOUR.finish].filter(Boolean).join(',');
   execFileSync('ffmpeg', ['-y', '-i', raw, '-i', VO,
     '-filter_complex', `[0:v]${VF}[v];[1:a]adelay=450:all=1,apad[a]`,
-    '-map', '[v]', '-map', '[a]', '-shortest', ...ENC, OUT], { stdio: 'inherit' });
+    '-map', '[v]', '-map', '[a]', '-shortest', '-c:v', 'libx264', '-preset', 'medium', '-crf', '20', ...COLOUR.enc, '-r', '30',
+    '-c:a', 'aac', '-ar', '44100', '-ac', '2', OUT], { stdio: 'inherit' });
   console.log('DONE', OUT, dur(OUT) + 's');
   process.exit(0);
 })().catch(e => { console.error(e); process.exit(1); });

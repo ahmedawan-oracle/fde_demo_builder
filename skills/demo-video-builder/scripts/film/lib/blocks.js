@@ -132,6 +132,15 @@
   const setTxt = (el, s) => { if (el && el.textContent !== s) el.textContent = s; };
   const mk = (tag, cls, parent, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; if (parent) parent.appendChild(e); return e; };
   const fmtNum = (v, dec, locale) => v.toLocaleString(locale || 'en-US', { minimumFractionDigits: dec || 0, maximumFractionDigits: dec || 0 });
+  /* a stroke drawn on by its dash offset (the KPI ring, the line chart). 5.2.6 wrote dash = gap = the path length and hid
+     the stroke with an offset of one dash; the round cap of the next dash, which begins where the path ends, can then show
+     as a dot until the draw starts (in Chrome: at the path end, on some paths). v5.3, on a film with a camera policy (film.json
+     "product_camera", handed to the page as window.FILM_CFG): the gap is two pads longer than the path and the hidden
+     offset lies one pad beyond it, so nothing is painted before the draw. The pad is the stroke width, twice the reach of
+     its cap. A film without the key gets pad 0, which is the 5.2.6 pattern and the 5.2.6 pixels. */
+  const capPad = sw => { const p = GLOBAL.FILM_CFG ? GLOBAL.FILM_CFG.product_camera : undefined; return p !== undefined && p !== null ? sw : 0; };
+  const dashOn = (len, pad) => (pad ? len.toFixed(2) + ' ' + (len + 2 * pad).toFixed(2) : len.toFixed(2));      // the dash, and the gap when it is the longer one
+  const dashOff = (len, pad, u) => ((len + pad) * (1 - u)).toFixed(2);                                          // the offset at draw progress u
   /* default tokens (updated by installStyles) so builders can pick the scene's ink without a per-call option */
   const TOK = { bg: '#082A34', fg: '#E9F3F9', muted: '#81A9AB', accent: '#E56B5E' };
   const collectSync = (...states) => [].concat(...states.map(s => (s && s.sync) || [])).sort((a, b) => a.t - b.t);
@@ -211,12 +220,12 @@
       const row = mk('div', 'bl-kpi-row', root);
       const num = mk('span', 'bl-kpi-num', row); num.style.minWidth = plan.final.length + 'ch'; num.style.textAlign = o.align || 'left';
       const suf = mk('span', 'bl-kpi-suffix', row, o.suffix || '');
-      let fill = null, ring = null, ringLen = 0;
+      let fill = null, ring = null, ringLen = 0, ringPad = 0;
       if (o.fill && o.fill.kind === 'ring') {
         const svg = mk('div', 'bl-kpi-ring', root, '<svg viewBox="0 0 100 100"><circle class="bl-kpi-ring-track" cx="50" cy="50" r="44"/><circle class="bl-kpi-ring-fill" cx="50" cy="50" r="44"/></svg>');
-        ring = svg.querySelector('.bl-kpi-ring-fill'); ringLen = ring.getTotalLength(); ring.style.strokeDasharray = ringLen.toFixed(2);
+        ring = svg.querySelector('.bl-kpi-ring-fill'); ringLen = ring.getTotalLength(); ringPad = capPad(8); ring.style.strokeDasharray = dashOn(ringLen, ringPad);   // the ring's stroke is 8 wide
       } else if (o.fill) { const tr = mk('div', 'bl-kpi-track', root); fill = mk('div', 'bl-kpi-fill', tr); }
-      return { o, plan, els: { root, label, num, suf, fill, ring }, ringLen };
+      return { o, plan, els: { root, label, num, suf, fill, ring }, ringLen, ringPad };
     },
     draw(st, t, win) { const O = win ? Object.assign({}, st.o, win) : st.o;
       if (st.v5) { rewindow(st, win, (h, oo) => kpiState(V5.bl2(), h, oo)); seekBlock(st.v5.block, t); return kpi.calc(t, O, st); }
@@ -224,7 +233,7 @@
       setOp(e.root, s.op); setTf(e.root, 'translateY(' + px(s.y) + ') scale(' + s.scale.toFixed(4) + ')');
       setTxt(e.num, s.text); setOp(e.suf, s.suffixOp); setTf(e.suf, 'translateX(' + px(s.suffixX) + ')'); setOp(e.label, s.labelOp);
       if (e.fill) setTf(e.fill, 'scaleX(' + s.fillU.toFixed(4) + ')');
-      if (e.ring) e.ring.style.strokeDashoffset = (st.ringLen * (1 - s.fillU)).toFixed(2);
+      if (e.ring) e.ring.style.strokeDashoffset = dashOff(st.ringLen, st.ringPad || 0, s.fillU);
       return s;
     }
   };
@@ -326,7 +335,7 @@
   }
 
   /* BL.chatReveal — typed question → thinking dots → streamed answer → receipt line (recreated scenes ONLY; for
-     real footage use footage.js REVEAL + the stream curtain). Neutral shell: no Claude / ChatGPT / iOS trade dress.
+     real footage use footage.js REVEAL + the stream curtain). Neutral shell: no assistant or phone trade dress.
      opts: {t0, t1?, question, answer (string | string[] paragraphs), send?, answerEnd?, receipt?, seed=7, variant='human',
             ink=scene fg, grey='#767676'}
      Clock: typing from t0 (BL.keystrokes); send = tDone + 0.167 s (or `send`, compressing only on overflow); the
@@ -490,10 +499,10 @@
       const labels = (o.labels || []).map((L, i) => { const cxp = o.type === 'progress' ? padL : padL + (i + 0.5) * pw / n; const cyp = o.type === 'progress' ? padT + i * ph / n + 8 : base + 24; return '<text class="bl-lab" x="' + cxp.toFixed(1) + '" y="' + cyp.toFixed(1) + '" fill="' + mut + '" font-size="13" text-anchor="' + (o.type === 'progress' ? 'start' : 'middle') + '" opacity="0">' + L + '</text>'; }).join('');
       const axis = o.type === 'donut' ? '' : '<line class="bl-axis" x1="' + padL + '" y1="' + base + '" x2="' + padL + '" y2="' + base + '" stroke="' + mut + '" stroke-opacity="0.5" stroke-width="1"/>';
       const root = mk('div', 'bl-chart', host, '<svg width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + ' ' + h + '">' + axis + inner + labels + '</svg><div class="bl-callout"><span></span></div>');
-      const svg = root.firstChild, line = svg.querySelector('.bl-line'), len = line ? line.getTotalLength() : 0;
-      if (line) line.style.strokeDasharray = len.toFixed(2);
+      const svg = root.firstChild, line = svg.querySelector('.bl-line'), len = line ? line.getTotalLength() : 0, linePad = line ? capPad(3) : 0;   // the line's stroke is 3 wide
+      if (line) line.style.strokeDasharray = dashOn(len, linePad);
       const callout = root.lastChild; callout.style.background = acc;
-      return { o, plan, els: { root, svg, axis: svg.querySelector('.bl-axis'), bars: Array.from(svg.querySelectorAll('.bl-bar')), line, area: svg.querySelector('.bl-area'), dots: Array.from(svg.querySelectorAll('.bl-dot')), segs: Array.from(svg.querySelectorAll('.bl-seg')), labs: Array.from(svg.querySelectorAll('.bl-lab')), callout, calloutTxt: callout.firstChild }, len, geo: { padL, padT, pw, ph, base, w, h } };
+      return { o, plan, els: { root, svg, axis: svg.querySelector('.bl-axis'), bars: Array.from(svg.querySelectorAll('.bl-bar')), line, area: svg.querySelector('.bl-area'), dots: Array.from(svg.querySelectorAll('.bl-dot')), segs: Array.from(svg.querySelectorAll('.bl-seg')), labs: Array.from(svg.querySelectorAll('.bl-lab')), callout, calloutTxt: callout.firstChild }, len, linePad, geo: { padL, padT, pw, ph, base, w, h } };
     },
     draw(st, t, win) { const O = win ? Object.assign({}, st.o, win) : st.o;
       const s = chart.calc(t, O, st), e = st.els, g = st.geo, n = O.data.length;
@@ -501,7 +510,7 @@
       if (e.axis) e.axis.setAttribute('x2', (g.padL + g.pw * s.axisU).toFixed(1));
       if (O.type === 'bars') e.bars.forEach((b, i) => { const hh = s.bars[i].v * g.ph * s.bars[i].u; b.setAttribute('height', hh.toFixed(2)); b.setAttribute('y', (g.base - hh).toFixed(2)); });
       if (O.type === 'progress') e.bars.forEach((b, i) => b.setAttribute('width', (g.pw * s.bars[i].v * s.bars[i].u).toFixed(2)));
-      if (e.line) { e.line.style.strokeDashoffset = (st.len * (1 - s.lineU)).toFixed(2); e.area.setAttribute('opacity', s.areaOp.toFixed(3)); e.dots.forEach((d, i) => d.setAttribute('opacity', (s.lineU >= (i + 0.5) / n ? 1 : 0).toFixed(0))); }
+      if (e.line) { e.line.style.strokeDashoffset = dashOff(st.len, st.linePad || 0, s.lineU); e.area.setAttribute('opacity', s.areaOp.toFixed(3)); e.dots.forEach((d, i) => d.setAttribute('opacity', (s.lineU >= (i + 0.5) / n ? 1 : 0).toFixed(0))); }
       e.segs.forEach((c, i) => { const circ = +c.dataset.circ, seg = +c.dataset.seg; c.setAttribute('stroke-dasharray', (circ * seg * s.donut[i]).toFixed(2) + ' ' + circ.toFixed(2)); });
       e.labs.forEach((l, i) => l.setAttribute('opacity', (s.labels[i] || 0).toFixed(3)));
       setOp(e.callout, s.callout.op); setTf(e.callout, 'scale(' + s.callout.scale.toFixed(4) + ')'); setTxt(e.calloutTxt, s.callout.text);
@@ -557,8 +566,9 @@
   /* ============================================================ frames / swaps ================================== */
   /* BL.deviceFrame — token-drawn browser / window / phone chrome around a screen slot (hairline border, muted dots,
      an address pill or title bar, a phone notch; no traffic-light colours, no branding). For RECREATED UIs, cropped
-     comparison stills and labelled roadmap screens only — never around real footage that already shows its own
-     full screen. opts: {t0, t1?, chrome:'browser'|'window'|'phone', title='', w, h, exit='none', H=720}
+     comparison stills and roadmap screens only — never around real footage that already shows its own full screen.
+     Whether such a screen carries a tag is the brief's `labels` decision.
+     opts: {t0, t1?, chrome:'browser'|'window'|'phone', title='', w, h, exit='none', H=720}
      Settle 0.9 s: rise 4.5 % of H, scale 0.965→1 power3.out, opacity over 0.66 × IN power2.out; hold drift -0.5 % of
      H as two explicit tweens then 0.35 s stillness (only when the hold ≥ 1.2 s). state.screen is the slot element. */
   const deviceFrame = {
@@ -599,7 +609,7 @@
   /* BL.screenRail(t, {t0, screens, cues:[absolute s per advance], pitch=520, throwDur=0.6, captions?}) → {idx, screens:[{x, scale, op, active}], captionIndex}
      2–5 screens on a rail: neighbours smaller (0.86) and dimmer (0.55); each advance is a velocity-matched throw
      (power4.in half → power4.out half, peak speed at the midpoint) with a long-tail catch; the last throw lands
-     with stillness before the cut. For roadmap beats label the rail 'roadmap'. */
+     with stillness before the cut. On a roadmap beat, whether the rail carries a tag is the brief's `labels` decision. */
   function screenRail(t, o) {
     const pitch = o.pitch || 520, d = o.throwDur || 0.6, cues = o.cues || [];
     let idx = 0; cues.forEach(c => { const u = rmp(t, c, c + d); idx += u < 0.5 ? 0.5 * E.p4i(2 * u) : 0.5 + 0.5 * E.p4o(2 * u - 1); });
@@ -805,7 +815,8 @@
     return { streakScale: pre ? lerp(0.35, 1.6, u) : 0, streakOp: pre ? u : 0, blur: pre ? 14 : 0, bright: pre ? 1.35 : 1, dx: d >= 0 ? 24 * (1 - settle) : 0, dy: d >= 0 ? -24 * (1 - settle) : 0, push: d >= 0 ? 1 + 0.02 * E.sineOut(rmp(d, 0, 1.17)) : 1 };
   }
   /* BL.recHud(t, {start, clock0=0}) → {rec (on/off), recOp, clock 'hh:mm:ss'}: REC blinks on a 0.55 s period (opacity 1 / 0.25);
-     the counter floors real seconds — an honesty label for real recordings ("live recording"). */
+     the counter floors real seconds. Whether a real recording carries this mark ("live recording") is the brief's
+     `labels` decision. */
   function recHud(t, o) { const d = Math.max(0, t - (o.start || 0)), s = Math.floor((o.clock0 || 0) + d), on = Math.floor(d / 0.275) % 2 === 0; const hh = Math.floor(s / 3600), mm = Math.floor(s / 60) % 60, ss = s % 60; return { rec: on, recOp: on ? 1 : 0.25, clock: [hh, mm, ss].map(v => String(v).padStart(2, '0')).join(':') }; }
 
   /* ============================================================ lockup / close ================================= */
@@ -1068,6 +1079,28 @@
     if (V5.motion() || V5.bl2() || V5.typo()) fails.push('v5 libs detected in node');
     let threw = false; try { decisionCard.build(null, { t0: 0 }); } catch (err) { threw = /blocks2/.test(err.message); } if (!threw) fails.push('decisionCard without BL2 must say what it needs');
     for (const k of ['kpi', 'titleLockup', 'flash', 'decisionCard', 'receipt', 'chatReveal', 'stack', 'chart', 'race', 'code', 'stateRail', 'hud']) if (!BL[k]) fails.push('export ' + k);
+    /* the draw-on dash (v5.3): a film without a camera policy writes the 5.2.6 pattern to the character; with one, the dash
+       that lies before the path ends a cap short of its start and the next one starts a cap beyond its end, so nothing is
+       painted before the draw, and the stroke is whole when the draw ends */
+    const hadCfg = Object.prototype.hasOwnProperty.call(GLOBAL, 'FILM_CFG'), prevCfg = GLOBAL.FILM_CFG;
+    delete GLOBAL.FILM_CFG; const pNone = capPad(8); GLOBAL.FILM_CFG = {}; const pEmpty = capPad(8); GLOBAL.FILM_CFG = { product_camera: null }; const pNull = capPad(8);
+    GLOBAL.FILM_CFG = { product_camera: 'locked' }; const pRing = capPad(8); GLOBAL.FILM_CFG = { product_camera: 'establish-push' }; const pLine = capPad(3);
+    if (hadCfg) GLOBAL.FILM_CFG = prevCfg; else delete GLOBAL.FILM_CFG;
+    if (pNone !== 0 || pEmpty !== 0 || pNull !== 0 || pRing !== 8 || pLine !== 3) fails.push('capPad: the pad is the stroke width on a film with a camera policy and 0 without one, got ' + [pNone, pEmpty, pNull, pRing, pLine]);
+    const RL = 276.4601;                                                 // 2 pi 44, the KPI ring
+    if (dashOn(RL, 0) !== RL.toFixed(2) || [0, 0.25, 0.613, 1].some(u => dashOff(RL, 0, u) !== (RL * (1 - u)).toFixed(2))) fails.push('the dash of a film without a camera policy is not the 5.2.6 pattern');
+    if (dashOn(RL, 8) !== '276.46 292.46' || dashOff(RL, 8, 0) !== '284.46' || dashOff(RL, 8, 1) !== '0.00') fails.push('padded dash ' + dashOn(RL, 8) + ' / ' + dashOff(RL, 8, 0) + ' / ' + dashOff(RL, 8, 1));
+    /* the stretches of a path a dash pattern paints, caps included, read from the two strings a block writes (dash, gap and
+       offset as SVG reads them; one value repeats; a cap reaches half the stroke width past a dash end) */
+    const paints = (len, da, off, cap) => { const v = da.split(' ').map(Number), dash = v[0], P = dash + (v.length > 1 ? v[1] : v[0]), o = +off, out = [];
+      for (let k = Math.floor((o - dash - cap) / P) - 1; k <= Math.ceil((len + o + cap) / P) + 1; k++) { const a = k * P - o - cap, b = k * P + dash - o + cap; if (b > 0 && a < len) out.push([Math.max(0, a), Math.min(len, b)]); }
+      return out; };
+    for (const [len, sw] of [[RL, 8], [400, 3]]) {                        // the KPI ring, and a 400 px line of the chart
+      const hidden = paints(len, dashOn(len, sw), dashOff(len, sw, 0), sw / 2), whole = paints(len, dashOn(len, sw), dashOff(len, sw, 1), sw / 2), old = paints(len, dashOn(len, 0), dashOff(len, 0, 0), sw / 2);
+      if (hidden.length) fails.push('the padded dash paints before the draw (length ' + len + ', stroke ' + sw + '): ' + JSON.stringify(hidden));
+      if (!(whole.length === 1 && whole[0][0] === 0 && whole[0][1] === len)) fails.push('the padded dash is not the whole stroke when the draw ends (length ' + len + '): ' + JSON.stringify(whole));
+      if (!(old.length === 2 && old[0][0] === 0 && near(old[0][1], sw / 2, 0.01) && near(old[1][0], len - sw / 2, 0.01))) fails.push('the 5.2.6 pattern should paint a cap at both ends of the path before the draw (length ' + len + '): ' + JSON.stringify(old));
+    }
     return { ok: !fails.length, fails, version: BL.VERSION, delegates: ['kpi→BL2.countUp', 'titleLockup→TYPO.lockup', 'flash→BL2.flash', 'decisionCard→BL2', 'receipt→BL2'], v5_loaded: !!V5.motion() };
   }
 

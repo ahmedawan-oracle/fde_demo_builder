@@ -2,6 +2,30 @@
  "name": "film",
  "scene": "scenes/film.html",
  "output": "out/Acme_Monday_Film.mp4",
+ "genre": "proof",
+ "register": "product",
+ "product_camera": "locked",
+ "max_length_s": 60,
+ "destination": "internal",
+ "labels": {
+  "synthetic_data": "fictional · synthetic data",
+  "rebuilt_interface": false,
+  "time_lapse": false,
+  "draft": false,
+  "close_small_print": false,
+  "forbid": [
+   "recreated",
+   "simulated",
+   "mockup",
+   "mock-up"
+  ]
+ },
+ "status": "draft",
+ "delivery": {
+  "dir": "../deliveries",
+  "title": "Acme Monday Film"
+ },
+ "glossary": "glossary.json",
  "fps": 30,
  "workers": 3,
  "skin": "skins/harbor.json",

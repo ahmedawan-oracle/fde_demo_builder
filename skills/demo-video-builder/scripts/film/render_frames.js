@@ -4,8 +4,16 @@
    The frame range is split into `workers` contiguous chunks; each chunk runs in its own page: __seek(t0) once, then
    __step(t) per frame → page.screenshot(jpeg) → piped into its own ffmpeg (image2pipe → libx264 crf 17, yuv420p, CFR).
    Chunks are joined losslessly with the concat demuxer. Frame 0 == film clock 0.
-   Scene contract: ?render · window.__seek(t) (full reset) · window.__step(t) (sequential, keeps caches). */
-const puppeteer = require('puppeteer');
+   Scene contract: ?render · window.__seek(t) (full reset) · window.__step(t) (sequential, keeps caches).
+   v5.3. The encoder's colour arguments are the delivery colour policy's (tools/colour.py; COLOUR below is its copy).
+   RENDER_COLOUR=5.2.6 gives the 5.2.6 encoder command, for a byte comparison with an older baseline only.
+   Three flags, each optional; without them the frames, the chunks and the seeks are the ones 5.2.6 rendered:
+     --from <s> --to <s>   render only that stretch of the film clock, snapped to frames. The workers split the stretch, every
+                           chunk opens with a cold __seek at its absolute film time, and the output's timestamps start at zero.
+     --hashes <file>       write the md5 of every captured frame as JSON (RENDER_HASHES=1: beside the output, <out>.frames.json),
+                           so that two renders can be compared frame by frame before any encoder touched the picture.
+     --plan                print the plan as one JSON line (frames, range, chunks, encoder arguments) and exit. No browser. */
+const puppeteer = process.argv.includes('--plan') ? null : require('puppeteer');   // --plan runs without the browser package
 const { spawn, spawnSync } = require('child_process');
 const path = require('path'); const fs = require('fs');
 async function chromePath() {
@@ -14,21 +22,56 @@ async function chromePath() {
   return ['C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe'].find(fs.existsSync);
 }
 const argvAll = process.argv.slice(2);
-const SHUTTER = (() => { const i = argvAll.indexOf('--shutter'); if (i >= 0) { const v = parseFloat(argvAll[i + 1]); argvAll.splice(i, 2); return isNaN(v) ? 240 : v; } return process.env.RENDER_SHUTTER ? parseFloat(process.env.RENDER_SHUTTER) : 0; })();
+const SHUTTER = (() => { const i = argvAll.indexOf('--shutter'); if (i >= 0) { const v = parseFloat(argvAll[i + 1]); argvAll.splice(i, /^--/.test(argvAll[i + 1] || '') ? 1 : 2); return isNaN(v) ? 240 : v; } return process.env.RENDER_SHUTTER ? parseFloat(process.env.RENDER_SHUTTER) : 0; })();   // v5.3: a bare --shutter leaves the flag after it in place
+// v5.3 flags: each takes one value and leaves the positional list, like --shutter; --plan takes none. A flag at the end of
+// the line, or followed by another flag, has no value ('' here, refused below): it must not swallow the flag after it.
+const takeFlag = name => { const i = argvAll.indexOf(name); if (i < 0) return undefined; const v = argvAll[i + 1], has = v !== undefined && !/^--/.test(v); argvAll.splice(i, has ? 2 : 1); return has ? v : ''; };
+const FROM_S = takeFlag('--from'), TO_S = takeFlag('--to'), HASH_S = takeFlag('--hashes');
+const PLAN_ONLY = (i => (i >= 0 ? (argvAll.splice(i, 1), true) : false))(argvAll.indexOf('--plan'));
 const [SCENE, OUT, DUR, FPS_S, Q_S, W_S] = argvAll;
-if (!SCENE || !OUT || !DUR) { console.error('usage: node render_frames.js <scene.html[?q]> <out.mp4> <seconds> [fps] [jpegQuality] [workers]'); process.exit(1); }
+if (!SCENE || !OUT || !DUR) { console.error('usage: node render_frames.js <scene.html[?q]> <out.mp4> <seconds> [fps] [jpegQuality] [workers] [--from <s>] [--to <s>] [--hashes <file>] [--plan]'); process.exit(1); }
 const FPS = parseInt(FPS_S || '30', 10), Q = parseInt(Q_S || '96', 10), WORKERS = Math.max(1, parseInt(W_S || '3', 10));
 const N = Math.round(parseFloat(DUR) * FPS);
 const [sp, sq] = SCENE.split('?');
 const URL = 'file://' + path.resolve(sp) + '?' + (sq ? sq + '&' : '') + 'render';
-const outAbs = path.resolve(OUT); fs.mkdirSync(path.dirname(outAbs), { recursive: true });
+const outAbs = path.resolve(OUT); if (!PLAN_ONLY) fs.mkdirSync(path.dirname(outAbs), { recursive: true });   // --plan writes nothing
 const partName = k => outAbs.replace(/\.mp4$/i, `.part${k}.mp4`);
+/* range (v5.3): frames I0 .. I1-1 of the film are rendered, each at its own film time i / FPS, so a frame of a range is the
+   frame a full render gives at that index. Without --from and --to, I0 = 0 and I1 = N and every number below is the number
+   it was. A range shorter than the worker count gets one worker per frame at most. */
+const RANGED = FROM_S !== undefined || TO_S !== undefined;
+const snapFrame = (s, name, whole) => {
+  if (s === undefined) return whole;
+  const v = parseFloat(s);
+  if (!isFinite(v)) { console.error(`${name} takes seconds on the film clock, for example ${name} 12.4`); process.exit(1); }
+  return Math.max(0, Math.min(N, Math.round(v * FPS)));
+};
+const I0 = snapFrame(FROM_S, '--from', 0), I1 = snapFrame(TO_S, '--to', N);
+if (RANGED && I1 <= I0) { console.error(`empty range: --from ${FROM_S === undefined ? 0 : FROM_S} --to ${TO_S === undefined ? DUR : TO_S} is frames ${I0} to ${I1} of ${N}`); process.exit(1); }
+const NF = I1 - I0;
+const NW = RANGED ? Math.max(1, Math.min(WORKERS, NF)) : WORKERS;
+const bounds = []; for (let k = 0; k < NW; k++) bounds.push([I0 + Math.round(k * NF / NW), I0 + Math.round((k + 1) * NF / NW)]);
+const RANGE = RANGED ? { from: I0 / FPS, to: I1 / FPS, first_frame: I0, frames: NF, film_frames: N } : undefined;
+/* capture hashes (v5.3, off unless asked): the md5 of the bytes each frame hands to the encoder. An encoder writes a frame
+   differently when its neighbours or its place in a chunk differ, so two renders are compared here, on the captures. */
+const HASHES = HASH_S ? path.resolve(HASH_S) : (HASH_S === undefined && process.env.RENDER_HASHES === '1' ? outAbs.replace(/\.mp4$/i, '') + '.frames.json' : null);
+if (HASH_S === '') { console.error('--hashes takes a file name, for example --hashes out/seg_film.frames.json'); process.exit(1); }
+const frameHashes = HASHES ? new Array(NF).fill(null) : null;
 
-function ffmpegPipe(outFile) {
-  return spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'image2pipe', '-framerate', String(FPS), '-vcodec', 'mjpeg', '-i', '-',
-    '-vf', 'scale=1920:1080:flags=lanczos:in_range=pc:out_range=tv,format=yuv420p', '-color_range', 'tv', '-r', String(FPS), '-c:v', 'libx264', '-preset', 'medium', '-crf', '17', '-pix_fmt', 'yuv420p', '-g', '30', outFile],
-    { stdio: ['pipe', 'inherit', 'inherit'] });
+const COLOUR = {"policy":"bt709-tv/1","jpeg":"colorspace=ispace=bt470bg:irange=pc:space=bt709:range=tv:iprimaries=bt709:primaries=bt709:itrc=bt709:trc=bt709:format=yuv420p","scale":"scale=%W:%H:flags=lanczos+accurate_rnd+full_chroma_int:in_color_matrix=bt709:in_range=tv:out_color_matrix=bt709:out_range=tv","finish":"format=yuv420p,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv","enc":["-pix_fmt","yuv420p","-colorspace","bt709","-color_primaries","bt709","-color_trc","bt709","-color_range","tv"],"threads":4};
+// FILM_ENCODE_THREADS is read as tools/colour.py reads it: a whole number from 1 to 64, anything else ('8abc', '4.5') is the pinned count
+const ENC_THREADS = (v => { const n = /^\s*\+?\d+\s*$/.test(v) ? parseInt(v, 10) : 0; return n >= 1 && n <= 64 ? n : COLOUR.threads; })(process.env.FILM_ENCODE_THREADS || '');
+// RENDER_COLOUR=5.2.6 reproduces the 5.2.6 arguments word for word. It is for a byte comparison with an older baseline only:
+// the film it writes carries the SD matrix tag on an HD picture, and the colour gate fails it.
+const COLOUR_526 = process.env.RENDER_COLOUR === '5.2.6';
+function ffmpegPipe(outFile, argsOnly) {
+  const vf = COLOUR_526 ? 'scale=1920:1080:flags=lanczos:in_range=pc:out_range=tv,format=yuv420p' : [COLOUR.jpeg, COLOUR.scale.replace('%W', '1920').replace('%H', '1080'), COLOUR.finish].join(',');
+  const enc = COLOUR_526 ? ['-pix_fmt', 'yuv420p'] : [...COLOUR.enc, '-threads', String(ENC_THREADS)];
+  const args = ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'image2pipe', '-framerate', String(FPS), '-vcodec', 'mjpeg', '-i', '-',
+    '-vf', vf, ...(COLOUR_526 ? ['-color_range', 'tv'] : []), '-r', String(FPS), '-c:v', 'libx264', '-preset', 'medium', '-crf', '17', ...enc, '-g', '30', outFile];
+  return argsOnly ? args : spawn('ffmpeg', args, { stdio: ['pipe', 'inherit', 'inherit'] });
 }
+const COLOUR_RECEIPT = { policy: COLOUR_526 ? '5.2.6' : COLOUR.policy, threads: COLOUR_526 ? null : ENC_THREADS };
 /* motion blur by accumulation (v5.1, --shutter <deg>, default off). Only the frames inside a window where the camera (or the
    picture) was measured to move faster than 3 stage px per frame get k sub-frames spread over the shutter angle
    (240° = two thirds of the frame interval), each a real __seek of the scene, averaged in a canvas page with an ordered
@@ -114,6 +157,7 @@ async function renderChunk(browser, k, i0, i1, errs) {
     } else {
       buf = await p.screenshot({ type: 'jpeg', quality: Q, clip: { x: 0, y: 0, width: 1280, height: 720 } });
     }
+    if (frameHashes) frameHashes[i - I0] = require('crypto').createHash('md5').update(buf).digest('hex');
     await write(buf);
     if ((i - i0) % 300 === 0) console.log(`[w${k}] frame ${i}/${N}  t=${t.toFixed(2)}  ${((Date.now() - t0) / 1000).toFixed(0)}s`);
   }
@@ -122,8 +166,16 @@ async function renderChunk(browser, k, i0, i1, errs) {
   await p.close();
   return i1 - i0;
 }
+if (PLAN_ONLY) {
+  // the plan a render would follow, with no browser: what tools/span.py shows before it renders, and what its selftest reads
+  console.log(JSON.stringify({ plan: true, scene: SCENE, out: OUT, film_frames: N, frames: NF, fps: FPS, quality: Q, seconds: NF / FPS, workers: NW,
+    range: RANGE || null, chunks: bounds.map(([i0, i1]) => ({ first_frame: i0, frames: i1 - i0, seek: i0 / FPS })), ffmpeg: ffmpegPipe('<part>.mp4', true),
+    colour: COLOUR_RECEIPT, hashes: HASHES ? path.relative(process.cwd(), HASHES).replace(/\\/g, '/') : null, shutter: SHUTTER ? { deg: SHUTTER, windows: SHUTTER_WINS.length } : null }));
+  process.exit(0);
+}
 (async () => {
   const t0 = Date.now(); const errs = [];
+  if (HASHES) { fs.mkdirSync(path.dirname(HASHES), { recursive: true }); try { fs.unlinkSync(HASHES); } catch (e) {} }   // a render that fails leaves no list from an earlier one
   /* GL: software by default. A CPU rasteriser (SwiftShader behind ANGLE) gives WebGL2 for lib/shaders.js and lib/title3d.js
      with pixels that do not depend on the laptop's GPU or driver, and with the GPU process off a 1280×720 DOM screenshot
      measured 80 ms vs 157 ms on the Intel D3D11 path. RENDER_GL=hardware restores the machine's own GPU (faster for heavy
@@ -163,10 +215,10 @@ async function renderChunk(browser, k, i0, i1, errs) {
     }
   }
   const chromeVersion = await b.version();
-  // the GL renderer string goes into the render receipt so the gl canary can prove two renders used the same rasteriser
+  // the GL renderer string goes into the render receipt so two renders can be shown to have used the same rasteriser
+  // (the build copies it into the take ledger; no gate compares it)
   const glRenderer = await (async () => { const p = await b.newPage(); const r = await p.evaluate(() => { const g = document.createElement('canvas').getContext('webgl2'); if (!g) return 'no webgl2';
     const d = g.getExtension('WEBGL_debug_renderer_info'); return d ? g.getParameter(d.UNMASKED_RENDERER_WEBGL) : 'webgl2'; }).catch(() => 'probe failed'); await p.close(); return r; })();
-  const bounds = []; for (let k = 0; k < WORKERS; k++) bounds.push([Math.round(k * N / WORKERS), Math.round((k + 1) * N / WORKERS)]);
   const counts = await Promise.all(bounds.map(([i0, i1], k) => renderChunk(b, k, i0, i1, errs)));
   await b.close();
   const list = path.join(path.dirname(outAbs), 'concat_parts.txt');
@@ -178,7 +230,13 @@ async function renderChunk(browser, k, i0, i1, errs) {
   if (r.status !== 0) { console.error('concat failed'); process.exit(3); }
   bounds.forEach((_, k) => { try { fs.unlinkSync(partName(k)); } catch (e) {} }); try { fs.unlinkSync(list); } catch (e) {}
   const nb = spawnSync('ffprobe', ['-v', 'error', '-count_frames', '-select_streams', 'v:0', '-show_entries', 'stream=nb_read_frames', '-of', 'csv=p=0', outAbs], { encoding: 'utf8' }).stdout.trim();
-  console.log(JSON.stringify({ out: OUT, frames: N, rendered: counts.reduce((a, c) => a + c, 0), probed: nb, fps: FPS, seconds: N / FPS, workers: WORKERS, chrome: chromeVersion, gl: GL_MODE, gl_renderer: glRenderer, compositor_sync: compositorSync, shutter: SHUTTER ? { deg: SHUTTER, windows: SHUTTER_WINS.length, frames_accumulated: shutterFrames } : null, errors: errs, wall_s: Math.round((Date.now() - t0) / 1000) }));
+  if (HASHES) {
+    // one list for the whole output: frame first_frame + j has md5[j]. chunk_starts are the frames drawn by a cold seek;
+    // bytes is the size of the file the list belongs to, so a list left beside a newer render is not taken for its own.
+    fs.writeFileSync(HASHES, JSON.stringify({ kind: 'capture-hashes', fps: FPS, quality: Q, first_frame: I0, frames: NF, film_frames: N, chunk_starts: bounds.map(x => x[0]),
+      shutter: SHUTTER || 0, chrome: chromeVersion, gl: GL_MODE, compositor_sync: compositorSync, colour: COLOUR_RECEIPT, bytes: fs.statSync(outAbs).size, md5: frameHashes }) + '\n');
+  }
+  console.log(JSON.stringify({ out: OUT, frames: NF, rendered: counts.reduce((a, c) => a + c, 0), probed: nb, fps: FPS, seconds: NF / FPS, workers: NW, chrome: chromeVersion, gl: GL_MODE, gl_renderer: glRenderer, compositor_sync: compositorSync, shutter: SHUTTER ? { deg: SHUTTER, windows: SHUTTER_WINS.length, frames_accumulated: shutterFrames } : null, range: RANGE, hashes: HASHES ? path.relative(process.cwd(), HASHES).replace(/\\/g, '/') : undefined, colour: COLOUR_RECEIPT, errors: errs, wall_s: Math.round((Date.now() - t0) / 1000) }));
   if (errs.length) { console.error(errs.join('\n')); process.exit(2); }
   process.exit(0);
 })().catch(e => { console.error(e); process.exit(1); });

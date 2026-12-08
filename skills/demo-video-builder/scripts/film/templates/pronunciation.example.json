@@ -1,0 +1,42 @@
+{
+ "_doc": [
+  "pronunciation.example.json -> copy to pronunciation.json in the project when the first spelling has been tested.",
+  "The tested lexicon of the film's voices: spellings that were synthesised, transcribed and heard as intended, and the",
+  "words a voice garbles when they open a line. The entries below show the shape. They are examples, not test results:",
+  "keep an entry only after its test (references/voice-check.md, 'The tested pronunciation lexicon').",
+  "all:         entries that hold for every voice of the film.",
+  "voices:      entries for one voice. The id is the engine's voice name as it is written in VOICES of vo_script.py",
+  "             (the role name, such as \"narrator\", is accepted too).",
+  "say:         written form -> the spelling the voice reads right. The narration is written with the spelling on the",
+  "             right; captions and screens show the form on the left. There is no blanket rule: one voice reads a",
+  "             letter-spaced abbreviation well and another reads the plain word better, so an entry is per voice.",
+  "bad_initial: words the engine clips or garbles when they are the first word of a line (a number word, a short word",
+  "             before a number). The fix is another word in front, not another spelling.",
+  "Testing an entry: put the spelling into a line of an audition scene in vo_script.py, synthesise that scene, then",
+  "  python gates/voice_gate.py . --scene audition --phases --model <local model folder>",
+  "and read what was heard for the line.",
+  "Read by: narration_lint.py before synthesis (a line that opens on a bad_initial word; a written form where the spoken",
+  "spelling is needed) and gates/voice_gate.py after the build (a listed spelling that is not heard as written fails",
+  "`voice heard`; a line that opens on a bad_initial word is listed as a place worth your ear).",
+  "Everything here is fictional (Acme). Replace \"<voice id>\" with a voice of the film."
+ ],
+ "all": {
+  "say": {
+   "SQL": "S Q L",
+   "API": "A P I"
+  },
+  "bad_initial": [
+   "three"
+  ]
+ },
+ "voices": {
+  "<voice id>": {
+   "say": {
+    "Acme DX2": "Acme D X two"
+   },
+   "bad_initial": [
+    "gate"
+   ]
+  }
+ }
+}

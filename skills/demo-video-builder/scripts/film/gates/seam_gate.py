@@ -12,6 +12,13 @@ Gates (GATE_NAMES, in order):
                 (z rows) between two frames two frames apart, corroborated by mean-abs-diff + the shift of
                 the picture's edge-energy centroid ("optical-flow-lite"). Static below 15 px/s on a 1920
                 frame (5 px/s at the 640-wide QA frame) or 0.04 scale/s; entry/exit speed ratio > 3 = WARN.
+                v5.3: a `type: dissolve` row is a join of its own. Its window ends on the cut, the ledger
+                lint checks its length (0.3–0.8 s), and `shot edges` and `luma steps` judge its frames: this
+                row leaves it alone and lists it (the detail says so when `luma steps` is not switched on
+                for the film, because nothing then judges those frames). A `type: plain` row (a cut inside a run)
+                keeps the test that the cut frame is one side, and is not warned when its two sides barely
+                differ, because the same surface goes on. A row may name either kind by its technique alone,
+                as lib/seams.js reads it.
   seam flash    white-flash guard: no frame within ±2 frames of any cut (timeline cuts + ledger cuts) whose
                 mean luma exceeds BOTH neighbours by > 40 (0–255) or is > 235 while neither neighbour is.
                 A sustained bright screen passes; a one-frame spike that belongs to neither side fails.
@@ -30,15 +37,17 @@ or, failing that, <project>/seams.json (qa.json "seams" overrides the path); cue
 ledger gates pass with a note; the flash guard and the static lints always run.
 
 Standalone:
-  python gates/seam_gate.py --selftest                      synthetic film: a good seam, a settled cut, a
-                                                            dissolve, a white flash and a zoom-through
+  python gates/seam_gate.py --selftest [--keep]             synthetic film: a good seam, a settled cut, a
+                                                            dissolve, a white flash and a zoom-through; a second
+                                                            one with a ledger dissolve (--keep leaves both films
+                                                            in the temporary folder)
   python gates/seam_gate.py probe <film.mp4> <t> [fps]      measured vectors around t (author the ledger
                                                             from measurement, not guesswork)
   python gates/seam_gate.py verify <film.mp4> <seams.json|timeline.json> [fps] [--edges 1.0]
                                                             (--edges 0 for a short harness clip)
 qa.json keys: "seams" (ledger path, default seams.json), "seam_edges" (seconds excluded at both ends, 1.0)
 
-Thresholds are the study's numbers; measure a failing seam (probe) before loosening any of them.
+Measure a failing seam (probe) before loosening a threshold.
 """
 import json, math, os, re, subprocess, sys
 
@@ -240,12 +249,12 @@ def check_gl_seam(film, row, fps=30, dur=None):
 
 def check_seam(film, row, fps=30, dur=None):
     """frame checks for one ledger row → (ok, warn, [lines]). Rows of type match-cut/morph skip the vector
-    checks (their motion may start at the boundary) and keep the overlap test."""
+    checks (their motion may start at the boundary) and keep the overlap test; so does a plain cut (v5.3)."""
     c = float(row['cut'])
     kc0 = cut_frame(c, fps)
-    axis = row.get('entry', {}).get('axis')
-    want = row.get('entry', {}).get('dir')
-    typ = row.get('type', 'cut')
+    axis = (row.get('entry') or {}).get('axis')
+    want = (row.get('entry') or {}).get('dir')
+    typ = row_kind(row)
     tech = row.get('technique', 'cut-the-curve')
     ew = row.get('exitWindow') or EXIT_WINDOW.get(tech, (THRESH['window_s'], 1.0 / fps))
     nb = int(round(ew[0] * fps))                       # exit frames before the cut: kc-nb .. kc-na
@@ -264,8 +273,9 @@ def check_seam(film, row, fps=30, dur=None):
     cross = mad(fm, fp)
     a, b, r2, corr = blend_fit(fm, f0, fp)
     if cross < THRESH['min_change'] or corr > SAME_SIDES_CORR:
-        warn = True
-        lines.append('%s: WARN the two sides barely differ (mad %.2f, corr %.2f) — is this a cut?' % (tag, cross, corr))
+        if typ != 'plain':                                     # a plain cut inside a run may change little: the surface goes on
+            warn = True
+            lines.append('%s: WARN the two sides barely differ (mad %.2f, corr %.2f) — is this a cut?' % (tag, cross, corr))
     elif a > BLEND_MIN_COEF and b > BLEND_MIN_COEF and r2 > BLEND_MIN_R2:
         ok = False
         lines.append('%s: FAIL cut frame is a blend of both sides (%.2f out + %.2f in, fit %.2f) — a dissolve, not a cut' % (tag, a, b, r2))
@@ -315,19 +325,44 @@ def check_flash(film, c, fps=30):
 
 
 # ------------------------------------------------------------------------------------------ ledger
+DISSOLVE_DUR, DISSOLVE_MIN, DISSOLVE_MAX = 0.5, 0.3, 0.8      # lib/seams.js DISSOLVE
+
+
+def row_kind(r):
+    """dissolve | plain | gl | cut | another type, the way lib/seams.js kindOf() reads a row."""
+    t, q = r.get('type'), r.get('technique')
+    if t == 'dissolve' or (q == 'dissolve' and t in (None, 'cut')):
+        return 'dissolve'
+    if t == 'plain' or (q == 'cut' and t in (None, 'cut')):
+        return 'plain'
+    return t or 'cut'
+
+
 def validate_rows(rows):
     """mirror of SEAM.validate(): (errors, warnings)."""
     errors, warnings, techs, spent, seen = [], [], set(), {}, set()
     R = sorted(rows, key=lambda r: r.get('cut', 0) if isinstance(r.get('cut'), (int, float)) else 0)
     prev = None
     for i, r in enumerate(R):
-        rid, typ = r.get('id', 'row %d' % i), r.get('type', 'cut')
+        rid, typ = r.get('id', 'row %d' % i), row_kind(r)
         c = r.get('cut')
         if not isinstance(c, (int, float)) or not math.isfinite(c):
             errors.append('%s: cut is not resolved to seconds (%r)' % (rid, c)); continue
         if c in seen:
             errors.append('%s: duplicate cut time %s' % (rid, c))
         seen.add(c)
+        if typ == 'dissolve':                                  # v5.3: no vector and no carrier; the lane and the cards draw it
+            d = r.get('dur', DISSOLVE_DUR)
+            if r.get('technique') not in (None, 'dissolve'):
+                errors.append('%s: a dissolve row carries technique "dissolve" (got "%s")' % (rid, r.get('technique')))
+            if not (isinstance(d, (int, float)) and not isinstance(d, bool) and DISSOLVE_MIN - 1e-9 <= d <= DISSOLVE_MAX + 1e-9):
+                errors.append('%s: dissolve dur %r is outside %g–%g s' % (rid, d, DISSOLVE_MIN, DISSOLVE_MAX))
+            techs.add('dissolve')
+            continue
+        if typ == 'plain':                                     # v5.3: a cut inside a run; it has no window and is no technique of the budget
+            if r.get('technique') not in (None, 'cut'):
+                errors.append('%s: a plain row carries technique "cut" (got "%s")' % (rid, r.get('technique')))
+            continue
         if typ == 'gl':
             tech = str(r.get('technique') or '')
             d = r.get('dur', GL_DUR)
@@ -379,7 +414,11 @@ def validate_rows(rows):
 
 
 def _norm_word(s):
-    return re.sub(r'[^a-z0-9]', '', str(s).lower())
+    """The comparison form of a cue word: the twin of norm() in lib/timeline.js (v5.3). Letters, their combining marks
+    and digits of any script, full-width forms folded, lower case. An ASCII word reads as it did on 5.2."""
+    import unicodedata
+    keep = lambda t: ''.join(c for c in t if unicodedata.category(c)[0] in 'LMN')
+    return keep(unicodedata.normalize('NFKC', keep(str(s))).lower())
 
 
 def load_timing(ctx):
@@ -415,9 +454,10 @@ def resolve_cut(expr, P, WORDS):
         ph, w, n = m.group(1), m.group(2), int(m.group(3) or 1)
         if ph not in P:
             raise ValueError('wt(%s, %s): unknown phase' % (ph, w))
-        k = 0
+        k, want, raw = 0, _norm_word(w), str(w).strip()
         for x in WORDS.get(ph, []):
-            if _norm_word(x['w']) == _norm_word(w):
+            # as TX.find() in lib/timeline.js: a word of symbols alone has no comparison form and is matched as written
+            if (_norm_word(x['w']) == want) if want else (raw != '' and str(x['w']).strip() == raw):
                 k += 1
                 if k == n:
                     return repr(P[ph] + x['t'])
@@ -454,6 +494,15 @@ def _arith(s):
     return ev(ast.parse(s.strip(), mode='eval'))
 
 
+def luma_row_on(ctx):
+    """Is `luma steps` (gates/shot_edges_gate.py) switched on for this film? Its qa.json block, or film.json
+    product_camera, switches it on, as gates/edge_gate.py switch() reads it. A dissolve row is left to that row."""
+    qa, cfg = ctx.get('qa') or {}, ctx.get('cfg') or {}
+    if 'luma_steps' in qa:
+        return qa['luma_steps'] is not False
+    return 'product_camera' in cfg
+
+
 def held_cuts(ctx, near=0.05):
     """the ledger cuts that end a held segment → skipped by 'seams move' (the hold wins)."""
     tl = ctx.get('timeline') or {}
@@ -468,7 +517,7 @@ def load_rows(ctx):
     tl = ctx.get('timeline') or {}
     if tl.get('seams'):
         rows = tl['seams']
-        return [dict(r, type=r.get('type', 'cut')) for r in rows], 'out/timeline.json', []
+        return [dict(r, type=row_kind(r)) for r in rows], 'out/timeline.json', []
     path = os.path.join(ctx.get('project', '.'), (ctx.get('qa') or {}).get('seams', 'seams.json'))
     if not os.path.exists(path):
         return [], None, []
@@ -478,7 +527,7 @@ def load_rows(ctx):
     out, errors = [], []
     for i, r in enumerate(rows):
         r = dict(r)
-        r.setdefault('type', 'cut'); r.setdefault('id', 'seam %d' % (i + 1))
+        r['type'] = row_kind(r); r.setdefault('id', 'seam %d' % (i + 1))
         if r['type'] == 'cut':
             r.setdefault('technique', 'cut-the-curve')
         try:
@@ -539,11 +588,13 @@ def run(ctx):
         if warnings:
             det += '  WARN ' + ' | '.join(warnings)
         res.append(('seam ledger', not errors, ('; '.join(errors)[:300] if errors else det)))
-        bad, warn, n, held = [], [], 0, []
+        bad, warn, n, held, soft = [], [], 0, [], []
         is_held = held_cuts(ctx)
         for r in rows:
             if not isinstance(r.get('cut'), (int, float)) or not inside(r['cut']):
                 continue
+            if r.get('type') == 'dissolve':                    # a mix by design: shot edges and luma steps read its window
+                soft.append(r.get('id', '?')); continue
             if is_held(r['cut']):
                 held.append(r.get('id', '?')); continue            # move first, then hold: the exit is still by design (hold_gate measures it)
             n += 1
@@ -552,7 +603,10 @@ def run(ctx):
                 bad.extend(l for l in lines if 'FAIL' in l)
             if w:
                 warn.extend(l for l in lines if 'WARN' in l)
-        det = ('%d seams move across the cut' % n) + (('; %d skipped, end a hold: %s' % (len(held), ', '.join(held))) if held else '') + ('  WARN ' + ' | '.join(warn)[:200] if warn else '')
+        # a dissolve is no warning here; when the row that judges its frames is off for this film, the detail says so
+        off = '' if luma_row_on(ctx) else ' (not switched on for this film: film.json product_camera or a qa.json "luma_steps" block does it)'
+        det = ('%d seams move across the cut' % n) + (('; %d skipped, end a hold: %s' % (len(held), ', '.join(held))) if held else '') \
+            + (('; %d dissolve(s) left to shot edges and luma steps%s: %s' % (len(soft), off, ', '.join(soft))) if soft else '') + ('  WARN ' + ' | '.join(warn)[:200] if warn else '')
         res.append(('seams move', not bad, ' | '.join(bad)[:400] if bad else det))
     # shader seams that brighten by design (flashWhite, lightLeak) are declared, so the luma-spike check skips their cut
     bright = set(round(r['cut'], 3) for r in rows if r.get('type') == 'gl' and str(r.get('technique', '')).lower() in GL_BRIGHT and isinstance(r.get('cut'), (int, float)))
@@ -727,6 +781,59 @@ def selftest():
     check('seams move skips the row that ends a held segment', rh['seams move'][0] and 'end a hold' in rh['seams move'][1], rh['seams move'][1])
     rh2 = {n: (ok, d) for n, ok, d in run(dict(ctxh, timeline={'cuts': [], 'seams': [rowx(C2)]}))}
     check('without the hold the same row fails as a dead beat', not rh2['seams move'][0], rh2['seams move'][1][:80])
+    # v5.3: an honest dissolve. Its window ends on the cut; the incoming shot fades in over the opaque outgoing one and is
+    # already in motion (a page that scrolls, an answer that streams), so the last window frames and the first frames after
+    # the cut look like one another's mix. The row is typed dissolve and its frames belong to `shot edges` and `luma steps`.
+    D0, DC, DEND = 0.5, 1.0, 2.0
+    film2 = os.path.join(tmp, 'dissolve.mp4')
+    p = subprocess.Popen(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'gray', '-s', '640x360', '-r', str(fps), '-i', '-',
+                          '-c:v', 'libx264', '-crf', '17', '-pix_fmt', 'yuv420p', '-g', '30', film2], stdin=subprocess.PIPE)
+    for k in range(int(DEND * fps)):
+        t = k / fps
+        a = Image.new('L', (640, 360), 20); card(ImageDraw.Draw(a), 0, -30, 1, 1, 200)
+        b = Image.new('L', (640, 360), 20); card(ImageDraw.Draw(b), 60 - 90 * (t - D0), 40, 1, 1, 120)
+        p.stdin.write(np.asarray(a if t < D0 else b if t >= DC else Image.blend(a, b, (t - D0) / (DC - D0))).tobytes())
+    p.stdin.close(); p.wait()
+    drow = {'id': 'nb->ask', 'cut': DC, 't0': D0, 't1': DC, 'type': 'dissolve', 'technique': 'dissolve', 'dur': DC - D0, 'carrier': {'out': '#camera', 'in': '#camera'}}
+    ok0, w0, l0 = check_seam(film2, dict(drow, type='match-cut'), fps)
+    check('an honest dissolve into a moving shot: the one-side-per-frame test alone fails or warns on it', (not ok0) or w0, ' / '.join(l0))
+    ctxd = {'film': film2, 'fps': fps, 'dur': DEND, 'project': tmp, 'cfg': {'product_camera': 'locked'}, 'qa': {'seam_edges': 0.3}, 'timeline': {'cuts': [DC], 'seams': [drow]}}
+    rd = {n: (ok, d) for n, ok, d in run(ctxd)}
+    rn = {n: (ok, d) for n, ok, d in run(dict(ctxd, cfg={}))}
+    check('a dissolve row on a film whose luma steps row is off: no warning, and the detail says nothing judges those frames',
+          rn['seams move'][0] and 'WARN' not in rn['seams move'][1] and 'luma steps (not switched on for this film' in rn['seams move'][1]
+          and 'not switched on' not in dict((n, d) for n, ok, d in run(dict(ctxd, cfg={}, qa={'seam_edges': 0.3, 'luma_steps': {}})))['seams move'], rn['seams move'][1])
+    check('a type dissolve row passes the ledger and is left to shot edges and luma steps: no FAIL, no WARN on seams move',
+          rd['seam ledger'][0] and rd['seams move'][0] and '0 seams move' in rd['seams move'][1] and '1 dissolve(s) left to shot edges and luma steps: nb->ask' in rd['seams move'][1]
+          and 'WARN' not in rd['seams move'][1] and rd['seam flash'][0], '%s | %s' % (rd['seam ledger'][1], rd['seams move'][1]))
+    json.dump({'seams': [{'id': 'raw', 'cut': DC, 'type': 'dissolve'}, {'id': 'named', 'cut': 1.4, 'technique': 'dissolve', 'dur': 0.3}]}, open(os.path.join(tmp, 'seams.json'), 'w'))
+    rf = {n: (ok, d) for n, ok, d in run(dict(ctxd, timeline={'cuts': [DC]}))}
+    check('seams.json read directly: a dissolve row needs no carrier and no vector, named by its type or by its technique alone',
+          rf['seam ledger'][0] and '2 rows from seams.json' in rf['seam ledger'][1] and rf['seams move'][0] and 'raw, named' in rf['seams move'][1], '%s | %s' % (rf['seam ledger'][1], rf['seams move'][1]))
+    os.remove(os.path.join(tmp, 'seams.json'))
+    e, wn = validate_rows([dict(drow, id='short', dur=0.2), dict(drow, id='long', cut=3, dur=1.0), dict(drow, id='flag', cut=5, dur=True), dict(drow, id='other', cut=7, technique='crossfade'),
+                           {'id': 'jump', 'cut': 9, 'type': 'plain', 'technique': 'jump'}, {'id': 'fine', 'cut': 11, 'type': 'dissolve'}, {'id': 'run', 'cut': 13, 'technique': 'cut'}])
+    check('ledger lint: a dissolve lasts 0.3 to 0.8 s and is named dissolve, a plain row is named cut', len(e) == 5 and [x.split(':')[0] for x in e] == ['short', 'long', 'flag', 'other', 'jump'] and not wn, str(e))
+    e, wn = validate_rows([dict(rowx(5 + 4 * i, tq), id='t%d' % i, cause='chapter') for i, tq in enumerate(['cut-the-curve', 'rack-focus', 'combined'])] + [dict(drow, cut=20), {'id': 'run', 'cut': 24, 'technique': 'cut'}])
+    check('ledger lint: a dissolve is one technique of the budget, a plain cut is none', not e and len(wn) == 1 and '4 seam techniques' in wn[0] and 'dissolve' in wn[0], str(wn))
+    e, wn = validate_rows([rowx(5), dict(drow, cut=7), {'id': 'run', 'cut': 8, 'technique': 'cut'}, dict(rowx(9), id='pp', exit={'axis': 'x', 'dir': 1}, entry={'axis': 'x', 'dir': 1})])
+    check('ledger lint: a dissolve and a plain cut between two vector seams do not hide a reversal', len(e) == 1 and 'pp: ping-pong' in e[0], str(e))
+    # a plain cut inside a run: the surface goes on, so two sides that barely differ are no warning; a blended cut frame still fails
+    for prow in ({'id': 'run', 'cut': 2.5, 'type': 'plain', 'technique': 'cut'}, {'id': 'run', 'cut': 2.5, 'technique': 'cut', 'exit': None, 'entry': None}):
+        ok, w, lines = check_seam(film, prow, fps)
+        check('plain cut on a still surface: no warning (%s)' % ('typed' if prow.get('type') else 'named by its technique'), ok and not w and 'plain — overlap only (blend-free)' in lines[-1], ' / '.join(lines))
+    ok, w, lines = check_seam(film, {'id': 'mc', 'cut': 2.5, 'type': 'match-cut', 'carrier': {'out': '#a', 'in': '#b'}}, fps)
+    check('any other row on the same frames keeps the 5.2.6 warning', ok and w and 'barely differ' in ' '.join(lines), ' / '.join(lines))
+    ok, w, lines = check_seam(film, {'id': 'run', 'cut': C3, 'type': 'plain', 'technique': 'cut'}, fps)
+    check('plain cut whose cut frame is a mix of both sides still fails', not ok and any('blend' in l for l in lines), ' / '.join(l for l in lines if 'FAIL' in l))
+    # cue words in any script resolve as the scene resolves them (lib/timeline.js norm)
+    PJ, WJ = {'risk': 10.0}, {'risk': [{'t': 0.4, 'w': '四十二台'}, {'t': 1.2, 'w': '九台、'}, {'t': 2.0, 'w': 'Café.'}, {'t': 2.5, 'w': '—'}]}
+    check('resolve_cut: a cue word written in another script lands on its own token, not on the first one',
+          abs(resolve_cut("wt('risk','九台')", PJ, WJ) - 11.2) < 1e-9 and abs(resolve_cut("wt('risk','café')", PJ, WJ) - 12.0) < 1e-9
+          and abs(resolve_cut("wt('risk','—')", PJ, WJ) - 12.5) < 1e-9 and _norm_word('Question,') == 'question' and _norm_word('ＳＱＬ 2') == 'sql2')
+    if '--keep' not in sys.argv:
+        import shutil
+        shutil.rmtree(tmp, ignore_errors=True)
     print('\n%s  (%d failed)' % ('SELFTEST PASS' if not fails else 'SELFTEST FAILED', fails))
     return fails
 
@@ -755,6 +862,14 @@ if __name__ == '__main__':
                'scene_html': os.path.join(proj, 'scenes', 'film.html')}
         if 'cuts' in d and os.path.basename(proj) == 'out':
             ctx['project'] = os.path.dirname(proj); ctx['scene_html'] = os.path.join(ctx['project'], 'scenes', 'film.html')
+        # the two keys that say whether `luma steps` judges this film's dissolves (luma_row_on), when the project is at hand
+        for fname, key, into in (('film.json', 'product_camera', ctx['cfg']), ('qa.json', 'luma_steps', qa)):
+            try:
+                doc = json.load(open(os.path.join(ctx['project'], fname), encoding='utf-8'))
+            except (OSError, ValueError):
+                continue
+            if isinstance(doc, dict) and key in doc:
+                into[key] = doc[key]
         bad = 0
         for name, ok, detail in run(ctx):
             print('  %-18s %s  %s' % (name, 'PASS' if ok else 'FAIL', detail)); bad += 0 if ok else 1

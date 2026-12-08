@@ -1,28 +1,38 @@
 <!doctype html>
-<html><head><meta charset="utf-8"><title>v5 film template — recreated cards around real footage</title>
+<html><head><meta charset="utf-8"><title>v5 film template — the product screen whole</title>
 <!--
-  film.example.html — the v5 film template. One pure frame(t) on the narration clock; every moving thing is a GSAP
-  timeline mounted through lib/motion.js and set from t (MOTION.seek), so the same t paints the same pixels in any
-  worker, on any machine, under software GL.
-    0 … P.title          hook card: a recreated chat (BL2.chatReveal) — the old way, a day for an answer
-    P.title … dive.at    title card: TYPO.centerBuild + heroWord, LIGHT.bloom behind the line, DEPTH.planes drifting
-    dive.at … dive.end   REVEAL.heroDive: the notebook's first still flies onto the staged window (lib/stage.js)
-    dive.end … P.ask     real footage, staged (window bezel, mesh wallpaper): the notebook scrolls for real; a 'page'
-                         GLASS.panel on blank page beside the boxed output row carries BL2.countUp, which lands the
-                         claims.json value directly (mode 'land') on the spoken number
-    P.ask … close        real footage, the whole screen for the typing then a ×1.15 push onto the chat column: the typed
-                         question is its own caption (ANNOTATE.spotlight frames the composer and glides to Send, CURSOR
-                         redraws the presenter's hand from events.jsonl), the real send, the answer card (ANNOTATE.circle
-                         on its figure, BL2.receipt under the card), then the one GL accent (lightLeak, 0.4 s, split 0.15,
-                         accent + ground colours: <= 2 frames of visible streak on the footage side) into
-    close … END + TAIL   the closing card: TYPO.lockup (kicker on its own spoken words) — then it HOLDS while
-                         build_film.py's credit lands (TAIL 3.6 s)
-  Cuts are SEAMS (seams.json): cut-the-curve rows move the cards and the camera; the match-cut row hands the title
-  card to the plate; the gl row is drawn by GL.cutTransition from SEAM.glSeams() (footage -> card, <= 0.5 s).
-  Real footage is sacred: nothing recolours, warps or grains the lane; marks, glass, light and the cursor live in
-  screen-space layers (or beside the lane inside #camera). Fonts and gsap/three/d3 load from local paths only
-  (npm i puppeteer gsap three d3-delaunay in the project). The mandatory FDE Demo Builder credit is NOT drawn here —
-  build_film.py stamps it on the final video (credit.py), so no scene can drop it.
+  film.example.html — the v5 film template (v5.3: a locked product camera). One pure frame(t) on the narration clock;
+  every moving thing is a GSAP timeline mounted through lib/motion.js and set from t (MOTION.seek), so the same t
+  paints the same pixels in any worker, on any machine, under software GL.
+    0 … P.title          hook card: the old way, told with a chat card (BL2.chatReveal) over two narration phases. In
+                         `hook` the question is typed while the narrator says who asks it; in `today` it is sent on
+                         "Today" and answered a day later. One card, two storyboard beats, no cut between them
+    P.title … openEnd    title card: the headline is inked on the cut frame; the rule, the accent on one word and the
+                         sub line each land on a spoken word; then the card holds. A film that writes FILM.caption gets
+                         a data tag above the headline (#tCap); this sample writes none, because its narrator says
+                         what is fictional over this card and the hook card carries the tag
+    openEnd … P.ask      real footage: the notebook, the whole recorded screen at the size it was recorded. Nothing
+                         zooms. The page scrolls by itself (FOOT.withScroll) and a marker runs over the product's own
+                         text as the voice names it (window.HL, drawn inside the lane)
+    P.ask … close        real footage: the chat. The typed question is uncovered word by word as it is spoken, the
+                         real send plays (the redrawn pointer clicks, lib/cursor.js), the answer card holds while the
+                         product's voice reads it: an outline on its figure, a marker over its sentence
+    close … END + TAIL   the closing card: a kicker, the title built on its spoken words (TYPO.centerBuild), a rule
+                         and the product name; then it HOLDS while build_film.py's credit lands (TAIL 3.6 s)
+  Joins are rows of seams.json. Card to card is a vector seam (cut-the-curve, leftward). A card and the product, and
+  the notebook and the chat, meet in a dissolve: for 0.5 s that end on the cut the incoming picture fades in over the
+  opaque outgoing one, and nothing moves. lib/seams.js writes the card's opacity (SEAM.apply), lib/footage.js draws
+  the incoming shot of a footage-to-footage dissolve in a second layer, and the scene draws the shot a card is
+  dissolving into under that card (lane.lead). The windows come from the ledger (SEAM.dissolves()), not from a copy
+  of the number 0.5 (references/joins-and-page-fades.md).
+  Real footage is sacred: nothing recolours, warps or grains the lane, and nothing sits over the product but the lane's
+  own highlights, the plate and the caret of a typed reveal, and the pointer the presenter moved. Capability labels
+  (FILM.plates, OVL.plate on a measured blank area) are drawn when a film declares them; this sample has none. Fonts and
+  gsap load from local paths only (npm i puppeteer gsap three d3-delaunay in the project). The mandatory FDE Demo Builder
+  credit is NOT drawn here — build_film.py stamps it on the final video (credit.py), so no scene can drop it.
+  The Draft mark: when film.json answers labels.draft true and its status is not "approved", #draftTag is shown for
+  the whole film (scenes/film_cfg_data.js, written by export_timeline.js, carries both keys). The build adds nothing
+  to the picture. This sample answers false: its file name carries DRAFT instead.
   Everything shown is fictional (Acme, synthetic data). Colours are skin tokens (:root vars; skin_data.js re-skins).
 -->
 <style>
@@ -33,9 +43,9 @@
       --title-font:Georgia,serif;--body-font:Arial,'Segoe UI',sans-serif;--title-size:64px}
 html,body{margin:0;background:var(--paper);overflow:hidden;width:1280px;height:720px;font-family:var(--body-font);-webkit-font-smoothing:antialiased}
 body.pre #stage{visibility:hidden}
-#stage{position:absolute;inset:0;overflow:hidden;background:linear-gradient(180deg,var(--paper),var(--paper2))}
+#stage{position:absolute;inset:0;overflow:hidden;background:var(--paper)}
 #camera{position:absolute;inset:0;transform-origin:0 0}
-#clipWrap{position:absolute;inset:0;overflow:hidden;background:#fff;opacity:0}
+#clipWrap{position:absolute;inset:0;overflow:hidden;opacity:0}   /* the lane sets the ground behind each clip (clips.json "bg") */
 #clipImg{position:absolute;left:0;top:0;width:1280px;height:720px;display:block}
 #pageView{position:absolute;overflow:hidden;display:none}
 #pageDoc{position:absolute;left:0;top:0}
@@ -44,35 +54,30 @@ body.pre #stage{visibility:hidden}
 .hl.box{border:2px solid var(--accent);background:rgba(229,107,94,.08);border-radius:4px}
 .hl.row{background:rgba(229,107,94,.12);border-left:3px solid var(--accent)}
 .hl.tag{background:var(--paper);color:var(--ink);font:600 16px/1 var(--body-font);padding:7px 10px;border-radius:4px;border-left:3px solid var(--accent);white-space:nowrap}   /* 16 px: the one legibility floor for every label (design.md scale.label_min) */
+/* the marker (kind 'mark') and the underline (kind 'line') get their rules from the lane itself: lib/footage.js inserts
+   FOOT.HL_CSS first in <head> when a film uses them, so a rule written here wins. This template writes none: the lane's
+   rules read three custom properties (the two colours and the draw progress) that are not tokens of a skin, and the
+   skin gate holds authored CSS to the skin's tokens. The marker's colours are design.md marker / marker_line */
 .rv-plate{position:absolute}.rv-caret{position:absolute;width:2px}
 .curtain{position:absolute;left:0;width:100%}
-/* cards are opaque plates: a seam moves the whole surface, which the eye (and the seam gate) can follow */
+/* cards are opaque plates: a seam moves or fades the whole surface, which the eye (and the seam gate) can follow */
 .card{position:absolute;inset:0;z-index:6;color:var(--ink);background:linear-gradient(180deg,var(--paper),var(--paper2))}
-#vig{position:absolute;inset:0;pointer-events:none;z-index:8}
 .card .inner{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;transform-origin:50% 50%}
 .card h1{font:400 var(--title-size)/1.1 var(--title-font);margin:0;letter-spacing:-.01em;position:relative}
 .card h2{font:400 22px/1.4 var(--body-font);margin:18px 0 0;color:var(--ink-soft)}
-.card .cap{position:absolute;bottom:60px;left:50%;transform:translateX(-50%);white-space:nowrap;text-align:center;font:500 16px/1 var(--body-font);letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}   /* outside the pushed .inner: stays inside title-safe; 16 px floor */
+.card .tag{font:500 16px/1 var(--body-font);letter-spacing:.12em;text-transform:uppercase;color:var(--muted);margin:0 0 22px;white-space:nowrap}   /* the data tag sits above the headline, inside title-safe and clear of the caption lane; 16 px floor */
 .card .rule{width:90px;height:3px;background:var(--accent);margin:26px 0 0}
 .kicker{position:absolute;left:50%;transform:translateX(-50%);white-space:nowrap;font:500 16px/1 var(--body-font);letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
 #hKick{top:132px}
-#chatHost{position:absolute;left:360px;top:190px;width:560px}
-#hLabel{position:absolute;right:360px;top:166px;font:500 16px/1 var(--body-font);letter-spacing:.1em;text-transform:uppercase;color:var(--muted);opacity:.8}   /* the card's own tag, just above its top-right corner: the card grows on the send, so nothing hangs under it */
-/* depth planes behind the title: soft recreated shapes, one near occluder (blur radii fixed at build, lib/depth.js).
-   Two hues only: the far disc and the ring are the muted mint, the near plane the accent at atmosphere opacity — and it
-   crosses UNDER the headline box (top 520), never through the words (a blurred coral plane drifting behind "Monday," read
-   as a smear) */
-#tPlanes{position:absolute;inset:0;overflow:hidden}
-.pl{position:absolute;border-radius:50%}
-#plFar{left:120px;top:80px;width:520px;height:520px;background:radial-gradient(circle at 50% 50%,rgba(129,169,171,.22),rgba(129,169,171,0) 70%)}
-#plMid{left:800px;top:300px;width:300px;height:300px;border:2px solid rgba(129,169,171,.35)}   /* 2 px: a 1 px border vanishes on video */
-#plNear{left:-40px;top:520px;width:560px;height:190px;border-radius:95px;background:rgba(229,107,94,.14)}
-#closeInner{inset:0 0 0 0}
-/* the receipt pill restates the answer card's figure, so it sits just under the card on blank page — never on the product's
-   own breadcrumb / greeting band (answer card: source 520,400 880x170 → stage 347,267 587x113) */
-#rcHost{position:absolute;left:347px;top:398px}
-#glx{position:absolute;left:0;top:0;width:1280px;height:720px;z-index:30;pointer-events:none}
+#chatHost{position:absolute;left:290px;top:190px;width:700px}   /* centred; the width is the one BL2.chatReveal is given below: the question fits on one line at the block's 18 px, in the composer and in its bubble */
+#hLabel{position:absolute;right:290px;top:166px;font:500 16px/1 var(--body-font);letter-spacing:.1em;text-transform:uppercase;color:var(--muted);opacity:.8}   /* the data tag, just above the card's top-right corner: the card grows on the send, so nothing hangs under it */
+.card .kick{font:500 22px/1 var(--body-font);letter-spacing:.12em;text-transform:uppercase;color:var(--ink-soft);margin:0 0 18px;white-space:nowrap}
+#tTitle{letter-spacing:0}   /* the headline's last word is set bold (TYPO.heroWord). At the display tracking of -0.01em the bold t and i of "question" touch, and a text engine reads the pair as one letter (QA row `pair words`) */
+#cTitle{font-size:44px;white-space:nowrap}   /* seven words: the second step of the display scale (design.md), one line inside 78 % of the width */
+#cSub{color:var(--muted)}
 #ovl,#cap{position:absolute;inset:0;z-index:40;pointer-events:none}
+/* the Draft mark (film.json labels.draft): a small tag in the top right corner, shown for the whole film when the brief asks for it */
+#draftTag{position:absolute;right:40px;top:28px;z-index:60;display:none;font:600 16px/1 var(--body-font);letter-spacing:.12em;text-transform:uppercase;color:var(--ink);background:var(--paper);padding:7px 10px;border:2px solid var(--muted);border-radius:4px}
 #black{position:absolute;inset:0;background:var(--black);opacity:0;z-index:70}
 </style>
 <script src="skin_data.js"></script>
@@ -88,13 +93,13 @@ body.pre #stage{visibility:hidden}
     </div>
   </div>
   <div class="card" id="hookCard"><div class="kicker" id="hKick"></div><div id="chatHost"></div><div id="hLabel"></div></div>
-  <div class="card" id="titleCard"><div id="tPlanes"><div class="pl" id="plFar"></div><div class="pl" id="plMid"></div><div class="pl" id="plNear"></div></div>
-    <div class="inner" id="titleInner"><h1 id="tTitle" style="display:inline-block"></h1><div class="rule" id="tRule"></div><h2 id="tSub"></h2></div><div class="cap" id="tCap"></div></div>
-  <div class="card close" id="closeCard"><div class="inner" id="closeInner"></div></div>
-  <div id="vig"></div>
-  <canvas id="glx"></canvas>
-  <div id="ovl"><div id="rcHost"></div></div>
+  <div class="card" id="titleCard">
+    <div class="inner" id="titleInner"><div class="tag" id="tCap"></div><h1 id="tTitle" style="display:inline-block"></h1><div class="rule" id="tRule"></div><h2 id="tSub"></h2></div></div>
+  <div class="card close" id="closeCard">
+    <div class="inner" id="closeInner"><div class="kick" id="cKick"></div><h1 id="cTitle" style="display:inline-block"></h1><div class="rule" id="cRule"></div><h2 id="cSub"></h2></div></div>
+  <div id="ovl"></div>
   <div id="cap" data-qa-allow-overflow data-qa-allow-overlap></div>   <!-- the lane's active-word lift is deliberate; gates/overlay_gate.py owns caption geometry -->
+  <div id="draftTag">Draft</div>
   <div id="black"></div>
 </div>
 <script src="../node_modules/gsap/dist/gsap.min.js"></script>
@@ -107,21 +112,13 @@ body.pre #stage{visibility:hidden}
 <script src="lib/seams.js"></script>
 <script src="lib/captions.js"></script>
 <script src="lib/overlays.js"></script>
-<script src="lib/vfx.js"></script>
-<script src="lib/shaders.js"></script>
 <script src="lib/typo.js"></script>
 <script src="lib/blocks2.js"></script>
-<script src="lib/light.js"></script>
-<script src="lib/depth.js"></script>
-<script src="lib/annotate.js"></script>
-<script src="lib/glass.js"></script>
-<script src="lib/reveals.js"></script>
-<script src="lib/stage.js"></script>
-<script src="lib/charts.js"></script>
 <script src="lib/cursor.js"></script>
 <script src="../broll/clips.js"></script>
-<script src="claims_data.js"></script>
 <script src="events_data.js"></script>
+<script src="blank_areas_data.js"></script>
+<script src="film_cfg_data.js"></script>
 <script src="shots.js"></script>
 <script src="seams_data.js"></script>
 <script src="captions_data.js"></script>
@@ -129,7 +126,7 @@ body.pre #stage{visibility:hidden}
 'use strict';
 const RENDER = /[?&]render/.test(location.search), NOCAP = /[?&]nocap/.test(location.search);
 if (RENDER) document.body.classList.add('pre');
-const T = window.TX, P = T.P, wt = T.wt, F = window.FILM, SH = window.SHOTS, END = T.total, DIVE = F.dive, SEND = F.send;
+const T = window.TX, P = T.P, wt = T.wt, F = window.FILM, SH = window.SHOTS, END = T.total;
 const { clamp, rmp } = window.G;
 const $ = s => document.querySelector(s);
 const op = (e, v) => { e.style.opacity = clamp(v, 0, 1).toFixed(3); };
@@ -142,142 +139,127 @@ const lane = FOOT.create({ T: T, CL: window.CLIPS, HL: window.HL, base: '../brol
 /* seams: the ledger (scenes/seams_data.js, written by export_timeline.js from seams.json) owns every cut it declares */
 const HAS_SEAMS = !!(window.SEAM && window.SEAMS_LEDGER);
 if (HAS_SEAMS) { SEAM.build(window.SEAMS_LEDGER, T, F); const SV = SEAM.validate(SEAM.ledger().rows); if (!SV.ok) throw new Error('seams.json: ' + SV.errors.join('; ')); }
+/* no highlight shows inside a seam or dissolve window: a mark reads the ledger itself, a box, row or tag needs the windows handed over */
+if (HAS_SEAMS) lane.setGuards(SEAM.windows().map(w => [w.t0, w.t1]));
+/* where a card dissolve opens (seams.json type "dissolve"). A card that arrives fades in over the shot before it, so the
+   scene shows it from the moment its window opens: CLOSE_IN. A card that leaves fades out over the shot that follows it,
+   and the lane names that shot (lane.lead, below). With no such row CLOSE_IN is the cut itself */
+const DZ = HAS_SEAMS && SEAM.dissolves ? SEAM.dissolves() : [], dzOpen = c => { const d = DZ.find(x => Math.abs(x.cut - c) <= 0.05); return d ? d.t0 : c; };
+const CLOSE_IN = dzOpen(F.close);
 /* captions: groups are pure arithmetic on the narration's word times (identical in node → the SRT twin) */
 const caps = window.CAP ? CAP.build(T, Object.assign({ end: END + 3.6 }, window.CAPTIONS || {})) : null;   // film length = END + build_film.py TAIL (3.6 s): the lane hides for the credit's last 4 s
-if (window.VFX) VFX.vignette($('#vig'), { amount: 0.12, mid: 0.5, feather: 0.65 });
-/* the staged lane: a wallpaper behind #camera and a window frame around #clipWrap (uniform scale k, nothing redrawn) */
-const stage = STAGE.mount($('#stage'), F.stage), K = 1280 / 1920;
-const bezel = stage.frame.querySelector('#stageBezel');
-CHART.use(window.CLAIMS);                                   // every number a block shows is a claims.json value
-GLASS.install();                                            // tokens as shipped: the KPI call-out uses the 'page' variant (the house ground as a near-opaque frost over the white page)
-let poseNow = { S: 1, tx: 0, ty: 0 };                        // the camera transform of this frame: marks project through it
-/* a footage rect (source px) → stage px through the staged lane (k, F) and the camera (S, tx, ty) */
-const project = r => ({ x: poseNow.S * (stage.geo.footage.x + stage.geo.k * r.x * K) + poseNow.tx, y: poseNow.S * (stage.geo.footage.y + stage.geo.k * r.y * K) + poseNow.ty,
-  w: r.w * K * stage.geo.k * poseNow.S, h: r.h * K * stage.geo.k * poseNow.S });
-ANNOTATE.install({ host: $('#ovl'), project, fps: 30, stroke: tok('--accent') });
+/* the Draft mark: on for the whole film while the brief asks for it and the film is not approved (film_cfg_data.js) */
+const CFG = window.FILM_CFG || {};
+$('#draftTag').style.display = CFG.labels && CFG.labels.draft === true && CFG.status !== 'approved' ? 'block' : 'none';
 MOTION.gsap.config({ force3D: false });                      // 2D transforms only: a 3D transform promotes a layer whose raster Chrome times on the wall clock
-const glx = GL.create($('#glx'), { width: 1280, height: 720, dpr: 1.5, edgeColor: tok('--paper') });
-let closeCanvas = null;
 
-/* mount once, after the local faces are loaded (TYPO measures glyphs, LIGHT and DEPTH measure boxes): __seek awaits READY */
+/* mount once, after the local faces are loaded (TYPO measures glyphs): __seek awaits READY */
 async function mount() {
-  await Promise.all(['400 64px ' + tok('--title-font'), '400 22px ' + tok('--body-font'), '600 22px ' + tok('--body-font'), '400 20px Consolas'].map(f => document.fonts.load(f).catch(() => null)));
+  await Promise.all(['400 64px ' + tok('--title-font'), '400 22px ' + tok('--body-font'), '600 22px ' + tok('--body-font')].map(f => document.fonts.load(f).catch(() => null)));
   await document.fonts.ready;
-  const paper = tok('--paper'), paper2 = tok('--paper2'), gold = tok('--gold'), ink = tok('--ink'), muted = tok('--muted');
-  const KPI_AT = wt('nb', 'Three');
-  /* hook card: the old way — a recreated chat asks, waits, and is told tomorrow (lands on "answer") */
+  /* hook card: the old way, over two narration phases (hook, then today) and no cut between them. The kicker stands
+     alone while "Every Monday" is said. The chat card arrives as Acme is named and its data tag lands on its corner
+     as it settles (0.2 s after the card starts, never before it), and the question types from "asks" while the
+     narrator says what is asked (21 to 24 characters a second for its 61 characters: the last key lands on the last
+     word of that sentence). It is the question the product is asked later, word for word (FILM.hookQuestion), and
+     the card is 700 px wide so that it stands on one line at the block's own type size, in the composer and in its
+     bubble. The caret stands right after the last typed character (caret: 'text'): at the left edge of the field
+     before the first key, after the question mark from the last key to the send. It is sent on the first word of the
+     second phase, "Today", and the reply has streamed in by "answer". A cue names the phase its word is spoken in.
+     The card is on for more than twelve seconds and a typed character is too small a change to end a still stretch for
+     QA (row `no long freeze`: five seconds on a card, read at 640 px wide), so the three changes that do count are
+     spread over it: the card arrives two seconds in, it grows on the send about four and a half seconds later, and it
+     starts to leave for the title a little under five seconds after it has grown. A card that arrives in the first
+     second, or a send that comes later, leaves one of the two stretches too long */
   $('#hKick').textContent = F.hookKicker; $('#hLabel').textContent = F.hookLabel;
   /* every element that arrives later starts in its arrive() from-state, so a worker's first frame equals a stepped one */
-  [['#hKick', 12], ['#hLabel', 6], ['#tCap', 8], ['#tSub', 16]].forEach(([sel, dy]) => MOTION.set($(sel), { opacity: 0, y: dy, scale: 0.985 }));
-  MOTION.block('hook', (tl) => { MOTION.arrive(tl, $('#hKick'), wt('hook', 'Monday') - 0.1, { dy: 12 }); MOTION.arrive(tl, $('#hLabel'), 1.9, { dy: 6, dur: 0.4 }); }, { el: $('#hookCard'), start: 0, end: P.title });
-  const chat = BL2.chatReveal($('#chatHost'), { id: 'hookChat', question: F.hookQuestion, answer: F.hookReply, cps: [18, 24], end: P.title, seed: 7 }).land(wt('hook', 'answer'));
-  /* title card: the line builds word by word on its spoken words, one word promoted; a lamp behind it; planes drift.
-     "Monday," is inked 0.25 s before its word so the cut frame is never an empty plate; the lamp is cream (the card's own
-     ink-soft), not a third hue — the hero word carries the accent */
-  $('#tSub').textContent = F.subtitle; $('#tCap').textContent = F.caption;
-  const T0 = P.title - 0.3;                                   // the block runs 0.3 s ahead of the cut (the card itself is opaque only from P.title), so "Monday," is already inked on the cut frame
-  MOTION.block('title', (tl, el) => {
-    const b = TYPO.centerBuild(tl, $('#tTitle'), { text: F.title, times: [wt('title', 'Monday') - 0.25 - T0, wt('title', 'answered') - 0.1 - T0] });
-    TYPO.heroWord(tl, $('#tTitle'), { word: F.heroWord, at: b.end - 0.1 });
-    LIGHT.bloom(tl, $('#tTitle'), wt('title', 'answered') - T0, { until: F.openEnd - T0, color: tok('--ink-soft'), peak: 0.22, shadow: false });
-    tl.fromTo($('#tRule'), { scaleX: 0 }, { scaleX: 1, duration: 0.5, ease: MOTION.EASE.reveal, immediateRender: true }, wt('title', 'Acme') - T0);
-    MOTION.arrive(tl, $('#tCap'), wt('title', 'fictional') - T0, { dy: 8, dur: 0.4 });
-    MOTION.arrive(tl, $('#tSub'), wt('title', 'workflow') - 0.2 - T0, { dy: 16 });
-    tl.fromTo(el, { scale: 1 }, { scale: 1 + 0.012 * (F.openEnd - T0), duration: F.openEnd - T0, ease: 'none', immediateRender: true }, 0);   // the sanctioned slow push
-  }, { el: $('#titleInner'), start: T0, end: F.openEnd });
+  [['#hKick', 12], ['#hLabel', 6], ['#tCap', 8], ['#tSub', 16], ['#cKick', 12], ['#cSub', 16]].forEach(([sel, dy]) => MOTION.set($(sel), { opacity: 0, y: dy, scale: 0.985 }));
+  MOTION.block('hook', (tl) => { MOTION.arrive(tl, $('#hKick'), wt('hook', 'Monday') - 0.1, { dy: 12 }); MOTION.arrive(tl, $('#hLabel'), wt('hook', 'Acme') + 0.1, { dy: 6, dur: 0.4 }); }, { el: $('#hookCard'), start: 0, end: P.title });
+  const CHAT0 = wt('hook', 'Acme') - 0.1;
+  const chat = BL2.chatReveal($('#chatHost'), { id: 'hookChat', question: F.hookQuestion, answer: F.hookReply, width: 700, cps: [21, 24], seed: 7, caret: 'text',
+    start: CHAT0, send: wt('today', 'Today') - CHAT0, answerEnd: wt('today', 'answer') - CHAT0, end: P.title });
+  /* title card: the headline is written, so it is complete on the cut frame and the card is never an empty plate.
+     Everything else lands on a spoken word: the rule on "synthetic", the accent on the headline's last word as it is
+     said, the sub line on "asked". Then nothing moves until the dissolve opens (FILM.holds "title").
+     The data tag above the headline (#tCap) is drawn only when the film writes one (FILM.caption); it then arrives on
+     "fictional". This sample writes none: one data tag is on screen, on the hook card, and here the narrator says it */
+  $('#tTitle').textContent = F.title; $('#tSub').textContent = F.subtitle;
+  $('#tCap').textContent = F.caption || ''; $('#tCap').style.display = F.caption ? '' : 'none';
+  MOTION.block('title', (tl) => {
+    /* the word takes the accent and keeps its size (scale: 1): at the default 1.08 a last word of this length grows 10 px
+       to each side and closes most of the word space before it */
+    TYPO.heroWord(tl, $('#tTitle'), { word: F.heroWord, at: wt('title', 'question') - P.title, scale: 1 });
+    if (F.caption) MOTION.arrive(tl, $('#tCap'), wt('title', 'fictional') - P.title, { dy: 8, dur: 0.4 });
+    tl.fromTo($('#tRule'), { scaleX: 0 }, { scaleX: 1, duration: 0.5, ease: MOTION.EASE.reveal, immediateRender: true }, wt('title', 'synthetic') - P.title);
+    MOTION.arrive(tl, $('#tSub'), wt('title', 'asked') - 0.2 - P.title, { dy: 16 });
+  }, { el: $('#titleInner'), start: P.title, end: F.openEnd });
   MOTION.block('titleCard', () => {}, { el: $('#titleCard'), start: P.title, end: F.openEnd });
-  DEPTH.planes($('#tPlanes'), [{ el: $('#plFar'), rate: 0.2, blur: 6 }, { el: $('#plMid'), rate: 1 }, { el: $('#plNear'), rate: 6, blur: 22 }],
-    { start: P.title, end: F.openEnd, headline: $('#tTitle') });
   /* nothing under moving type asks for a compositor layer (the libs set no will-change; lint rule will_change_layer) */
-  /* the opener: the first real still dives onto the staged window; the lane takes over on dive.end (shots.js t0) */
-  const hero = REVEAL.mount(REVEAL.host($('#stage')), { still: '../broll/nb/chrome_0.jpg', target: [stage.geo.footage.x, stage.geo.footage.y, stage.geo.footage.w, stage.geo.footage.h] });
-  MOTION.block('opener', (tl) => { REVEAL.heroDive(tl, { el: hero, land: wt('nb', 'notebook') }); }, { el: null, start: 0, end: DIVE.end + 0.2, hide: false });
-  /* the notebook beat: a small 'page' call-out on blank page beside the boxed output row restates the row's figure — the
-     claims.json value lands DIRECTLY on the spoken number (mode 'land': no 0 → 1 → 2 parade for a "3"), pulse 1.07 */
-  let kpiBody = null;
-  MOTION.block('kpiPanel', (tl, el, api) => {
-    kpiBody = GLASS.panel($('#ovl'), { id: 'kpi', variant: 'page', rect: F.kpiRect, tl, at: 0.1, until: api.exitAt, window: [KPI_AT - 0.6, P.ask] }).body;
-  }, { el: null, start: KPI_AT - 0.6, end: P.ask, exit: 0.3, hide: false });
-  const kpi = BL2.countUp(kpiBody, { id: 'kpi', end: P.ask - 0.3, exit: 'fade', value: CHART.resolve('regions_over_target').value, label: F.kpiLabel, sub: F.kpiSub, size: 56, mode: 'land' }).land(KPI_AT);
-  /* the question beat: a tight spotlight frames the composer (the hole IS the composer, not a glow bar), then glides to the
-     Send control as the hand arrives; the typed line is its own caption, so the lane is 'drop' for this phase */
-  const ASK0 = P.ask + 0.2;
-  MOTION.block('askMarks', (tl) => {
-    ANNOTATE.spotlight(tl, [{ rect: F.marks.composer, at: 0 }, { rect: F.marks.send, at: SEND - 1.0 - ASK0 - 0.3 }], 0.3,
-      { until: SEND + 0.45 - ASK0, dim: 'rgba(5,22,28,.38)', clear: 0.62, opaque: 0.95, pad: 1.0, z: 0 });
-  }, { el: null, start: ASK0, end: SEND + 0.6, hide: false });
-  /* the answer beat: the circle lands on the figure (claims.json figures[0]) as "back" is spoken; the receipt lands on "governed" */
-  const ANS0 = SH[3].t0;
-  MOTION.block('answerMark', (tl) => { ANNOTATE.circle(tl, F.marks.figure, Math.max(0.05, wt('answer', 'back') + 0.1 - ANS0), { seed: 11, until: F.close - 0.3 - ANS0 }); }, { el: null, start: ANS0, end: F.close, hide: false });
-  const rc = BL2.receipt($('#rcHost'), { id: 'receipt', parts: F.receipt, end: F.close, exit: 'up' }).land(wt('answer', 'governed') + 0.1);
-  /* the presenter's hand, redrawn from the recording's telemetry (events.jsonl): inside the frame, beside the lane, never in it */
-  if (window.CURSOR && window.EVENTS && window.EVENTS.length) {
-    const cur = CURSOR.mount(stage.frame, window.EVENTS, { scale: 1.75, color: ink, outline: paper, spans: [{ t0: SEND - 0.9, t1: SEND, src: 13.7 }, { t0: SEND, t1: F.close, src: 14.6 }] });
-    cur.layer.style.transformOrigin = '0 0'; cur.layer.style.transform = 'translate(0px,' + stage.geo.bezel + 'px) scale(' + stage.geo.k.toFixed(5) + ')';
-  }
-  /* the one GL accent, straight from the seam ledger: footage (the answer still) -> the closing card's ground, 0.4 s with the
-     hidden step at the row's split (0.15: two frames of dim streak over the footage side, the rest over the card) */
-  closeCanvas = GL.cardCanvas(glx, { dpr: 1.5, bg: paper, draw: (c, w, h) => { const g = c.createLinearGradient(0, 0, 0, h); g.addColorStop(0, paper); g.addColorStop(1, paper2); c.fillStyle = g; c.fillRect(0, 0, w, h); } });
-  const seamRows = HAS_SEAMS ? SEAM.ledger().rows : [];
-  (HAS_SEAMS ? SEAM.glSeams() : []).forEach(g => { const row = seamRows.find(r => r.id === g.id) || {};
-    GL.cutTransition(glx, { at: g.at, dur: g.dur, name: g.name, split: row.split, from: () => lane.imageFor('answer'), to: () => closeCanvas, params: g.opts }); });
-  await lane.preload('answer');
-  /* closing card: the lockup's own kicker (22 px, ink-soft) answers the first two "One"s the moment the leak window has
-     cleared, the title builds on its spoken words, the rule draws on "trust" — then the card HOLDS (block end past the
-     render tail) while build_film.py stamps the credit */
-  const leakEnd = (HAS_SEAMS ? SEAM.glSeams() : []).reduce((m, g) => Math.max(m, g.at + g.dur), F.close);
+  /* the presenter's hand, redrawn from the recording's telemetry (events.jsonl): beside the lane inside #camera, never in
+     it. FILM.cursor maps film time to recording time, so the click ring lands on the frame the real send plays from; the
+     pointer fades 1.2 s after it stops, well before the next dissolve opens */
+  if (window.CURSOR && window.EVENTS && window.EVENTS.length && F.cursor) CURSOR.mount(cam, window.EVENTS, { scale: 1.75, color: tok('--ink'), outline: tok('--paper'), spans: F.cursor });
+  /* closing card: it fades in over the settled answer from CLOSE_IN, so its block starts there, in its first state. The
+     first three words of the title are inked while the card fades in (they are the words the narrator opens the close
+     with), so the card is never an empty plate. The narrator then speaks for about five seconds before the title's
+     last four words are said. The kicker lands inside that stretch, on "notebook", the end of the sentence it sums up:
+     a card on which nothing the size of a word lands for 5 s is a freeze (QA row `no long freeze`; a thin rule does
+     not count there). The last four words land on their own spoken words, the rule draws on "meeting" and the sub line
+     follows. Then the card HOLDS (block end past the render tail) while build_film.py stamps the credit. Each word
+     slides into its own slot (mode 'slot'): two of these words are spoken 0.08 s apart, and a line that re-centres on
+     every arrival would start one move inside the other, which a cold seek and a stepped run resolve differently
+     (lint rule tl_unstable_baseline) */
+  $('#cKick').textContent = F.closeKicker; $('#cSub').textContent = F.closeSub;
   MOTION.block('close', (tl) => {
-    const words = ['One', 'answer', 'the', 'whole', 'team', 'can', 'trust'].map((w, i) => wt('close', w, w === 'One' ? 3 : 1) - 0.1 - F.close);
-    TYPO.lockup(tl, $('#closeInner'), { at: wt('close', 'trust') - 0.5 - F.close, kicker: F.closeKicker, kickerAt: Math.max(leakEnd, wt('close', 'notebook') - 0.15) - F.close,
-      title: F.closeTitle, sub: F.closeSub, build: 'center', times: words, sizes: { kicker: 22 }, colors: { sub: muted, kicker: tok('--ink-soft') } });
-  }, { el: $('#closeCard'), start: F.close, end: END + 4 });
-  window.__sync = [].concat(chat.sync().map(s => ({ id: 'hookChat:' + s.id, t: s.t, act: 'open' })), kpi.sync().map(s => ({ id: 'kpi:' + s.id, t: s.t, act: 'demo' })), rc.sync().map(s => ({ id: 'receipt:' + s.id, t: s.t, act: 'demo' })));
+    const said = [['before', 1], ['the', 5], ['first', 1], ['meeting', 1]].map(([w, n]) => wt('close', w, n) - 0.1 - CLOSE_IN);
+    TYPO.centerBuild(tl, $('#cTitle'), { text: F.closeTitle, times: [0, 0.06, 0.12].concat(said), mode: 'slot' });
+    MOTION.arrive(tl, $('#cKick'), wt('close', 'notebook') - 0.1 - CLOSE_IN, { dy: 12, dur: 0.4 });
+    tl.fromTo($('#cRule'), { scaleX: 0 }, { scaleX: 1, duration: 0.5, ease: MOTION.EASE.reveal, immediateRender: true }, wt('close', 'meeting') - CLOSE_IN);
+    MOTION.arrive(tl, $('#cSub'), wt('close', 'meeting') + 0.1 - CLOSE_IN, { dy: 16 });
+  }, { el: $('#closeCard'), start: CLOSE_IN, end: END + 4 });
+  /* sync points for the sound stem (audio/sfx_place.py): the hook chat's own, and the click of the real send */
+  window.__sync = [].concat(chat.sync().map(s => ({ id: 'hookChat:' + s.id, t: s.t, act: 'open' })), [{ id: 'send', t: F.send, act: 'demo' }]);
   await (window.SKIN && SKIN.ready ? SKIN.ready() : null);
 }
 const READY = mount();
 
-/* one wrapper carries both sides of a footage-to-footage seam: "#camera" is the exit row, "#camera-in" the entry row */
+/* on a film that is not locked, one wrapper carries both sides of a footage-to-footage vector seam: "#camera" is the exit
+   row, "#camera-in" the entry row. A locked ledger names neither (the seam lint refuses it), and the offset is null */
 function seamOff(t) { if (!HAS_SEAMS) return null; const a = SEAM.offset(t, '#camera'), b = SEAM.offset(t, '#camera-in'); return (b && b.visible) ? b : (a && a.visible) ? a : (b || a); }
-/* pose {s, cx, cy} in footage space → the camera transform. Staged beats keep the lane at k inside the window (the footage
-   centre stays where the layout put it); the others undo k so the footage fills the stage, as a v4 film did. */
-let lookStaged = null;
-function applyCam(p, staged) {
-  const G = stage.geo, k = G.k, hw = 640 / p.s, hh = 360 / p.s, x = clamp(p.cx, hw, 1280 - hw), y = clamp(p.cy, hh, 720 - hh);
-  const home = staged ? [640, G.footage.y + 360 * k] : [640, 360], cx = G.footage.x + k * x, cy = G.footage.y + k * y;
-  let S = staged ? p.s : p.s / k, tx = home[0] - S * cx, ty = home[1] - S * cy;
-  const off = seamOff(t_now);
-  if (off) { S *= off.s; tx = home[0] - S * cx + off.x; ty = home[1] - S * cy + off.y; cam.style.opacity = off.visible ? off.op.toFixed(3) : '0'; cam.style.filter = off.blur > 0.05 ? 'blur(' + off.blur.toFixed(1) + 'px)' : 'none'; }
+/* pose {s, cx, cy} in footage space → the camera transform. On a locked film every pose is the whole screen (s 1), so
+   the transform is the identity; a shot that carries allow_push gets its framing here */
+function applyCam(p, t) {
+  const hw = 640 / p.s, hh = 360 / p.s, x = clamp(p.cx, hw, 1280 - hw), y = clamp(p.cy, hh, 720 - hh);
+  let S = p.s, tx = 640 - S * x, ty = 360 - S * y;
+  const off = seamOff(t);
+  if (off) { S *= off.s; tx = 640 - S * x + off.x; ty = 360 - S * y + off.y; cam.style.opacity = off.visible ? off.op.toFixed(3) : '0'; cam.style.filter = off.blur > 0.05 ? 'blur(' + off.blur.toFixed(1) + 'px)' : 'none'; }
   else { cam.style.opacity = '1'; cam.style.filter = 'none'; }
   cam.style.transform = 'translate(' + tx.toFixed(2) + 'px,' + ty.toFixed(2) + 'px) scale(' + S.toFixed(4) + ')';
-  poseNow = { S, tx, ty };
-  if (lookStaged !== staged) { lookStaged = staged; stage.frame.style.borderRadius = staged ? '14px' : '0px'; if (bezel) bezel.style.visibility = staged ? '' : 'hidden'; }
-  stage.frame.style.visibility = t_now >= F.openEnd ? 'visible' : 'hidden';   // the empty window appears with the plate, never under a fading card
 }
 
-let t_now = 0;
 function frame(t) {
-  t_now = t;
-  let pend = [], pose = { s: 1, cx: 640, cy: 360 }, staged = true;
-  /* footage: the lane draws the pixels, CAM frames them (named eases, punches), the stage places the lane, the seam offsets the camera */
-  const sh = t >= DIVE.end && t < F.close ? lane.shotAt(SH, t) : null;
-  if (sh) { const c = lane.draw(sh, t); pend = c.pending; const q = CAM.resolve(sh, t); pose = { s: q.s, cx: q.cx, cy: q.cy }; staged = !!sh.staged; }
+  let pend = [], pose = { s: 1, cx: 640, cy: 360 };
+  /* footage: the lane draws the pixels, CAM frames them. While the title card dissolves into the notebook the lane
+     draws that shot under the card (lane.lead); the answer stays under the closing card until the cut */
+  const sh = t < F.close ? (lane.lead(SH, t) || (t >= F.openEnd ? lane.shotAt(SH, t) : null)) : null;
+  if (sh) { const c = lane.draw(sh, t); pend = c.pending; const q = CAM.resolve(sh, t); pose = { s: q.s, cx: q.cx, cy: q.cy }; }
   else lane.hide();
-  applyCam(pose, staged);
-  /* the cards: one per window (MOTION also hides them); written every frame so a seam's last offset never lingers */
-  op($('#hookCard'), t < P.title ? 1 : 0); op($('#titleCard'), t >= P.title && t < F.openEnd ? 1 : 0); op($('#closeCard'), t >= F.close ? 1 : 0);
-  op($('#vig'), t < F.openEnd ? 1 : 0);                      // finishing on the recreated cards only
-  /* every timeline on the clock: cards, type, blocks, planes, light, marks (they read poseNow), reveals, cursor */
+  applyCam(pose, t);
+  /* the cards: one per window (MOTION also hides them); written every frame so a seam's last offset never lingers. The
+     closing card is on from the moment its dissolve opens; the ledger then writes its opacity */
+  op($('#hookCard'), t < P.title ? 1 : 0); op($('#titleCard'), t >= P.title && t < F.openEnd ? 1 : 0); op($('#closeCard'), t >= CLOSE_IN ? 1 : 0);
+  /* every timeline on the clock: cards, type, the chat block, the cursor */
   MOTION.seek(t);
-  if (t >= F.close - 0.6 && t < F.close) lane.imageFor('answer');   // the GL texture's decode joins this frame's pending list
-  GL.drive(glx, t);                                           // a no-op outside every gl seam window
-  /* lower thirds + caption lane in screen space (the lane lifts above a visible lower third, hides under the credit) */
-  const lts = window.OVL ? F.acts.map((a, i) => OVL.lowerThird($('#ovl'), t, { id: 'lt' + i, t0: a.t0 + 0.3, dur: a.dur || 4.8, bottom: a.bottom, label: a.label, text: a.text, variant: a.variant || 'auto', phase: a.phase, accent: tok('--muted') })) : [];   // persona labels in the muted ink: the accent is spent once per beat, on the focal element
-  if (caps && !NOCAP) caps.draw($('#cap'), t, { avoid: lts.filter(l => l && l.visible).map(l => l.rect) });
-  /* the ledger writes the card layers it owns (hook out, title in); the camera composes its own offset above */
+  /* capability labels (FILM.plates) and the caption lane in screen space: the lane lifts above a visible plate and hides
+     under the credit. Over a product screen a caption lies on a blank part of the screen or is not burned in at all.
+     This film burns none in there: scenes/captions.json drops the lane for every phase spoken over a product screen */
+  const pls = window.OVL && OVL.plate ? (F.plates || []).map(p => OVL.plate($('#ovl'), t, p)) : [];
+  if (caps && !NOCAP) caps.draw($('#cap'), t, { avoid: pls.filter(l => l && l.visible).map(l => l.rect) });
+  /* the ledger writes the card layers it owns, after the scene's own opacity writes: the hook card out and the title card
+     in, and the opacity of a card inside its dissolve window */
   if (HAS_SEAMS) SEAM.apply(t, ['#camera']);
   /* head fade-in only: the film ends on the closing card, where build_film.py stamps the mandatory credit */
   op($('#black'), 1 - rmp(t, 0, 0.3));
-  const rp = REVEAL.pending(); if (rp) pend.push(rp);
   return pend.length ? Promise.all(pend) : undefined;
 }
 let t0 = null;

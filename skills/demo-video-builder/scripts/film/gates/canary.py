@@ -3,6 +3,7 @@
 
     python gates/canary.py scenes/film.html [--times 10.7,21.4] [--workers 3] [--fps 30] [--dur 33.2]
                            [--approach 1.0] [--out out/canary] [--cross-machine] [--json] [--selftest]
+    python gates/canary.py --selftest --standin        (the rows on a crashed probe alone: stand-in probes, no Chrome)
 
 render_frames.js splits the film across W workers: worker k COLD-seeks to its first frame i0/FPS while worker
 k-1 STEPS frame by frame up to i0-1. Any state kept across frames (a cache that only advances, a curtain that
@@ -30,17 +31,40 @@ the screenshot so the compositor has committed what the step wrote. Every probed
 grid (round(t*fps)/fps, never rounded to milliseconds): the cold seek and the stepped path must land on the same
 instant or a gliding glyph reports a seam that is not there.
 
+A probe that crashes is not a seam (v5.3). When a probe fails with something that is not a comparison result (the
+browser went away, as in the protocol error 'Target closed'; the browser did not start; the probe timed out; its
+output could not be read) it is run once more. When the second run gives a result the canary goes on with it and
+prints one line: 'canary: a probe was run again: the cold #2 probe crashed (<error>) and its second run gave a
+result'. When it fails again the canary stops without a verdict and prints two lines:
+    canary: a probe crashed twice: <error>
+    canary: no seam was found: the probe gave no frames to compare. The build, or this check, can be started again.
+Exit codes: 0 the three paths agree; 1 a seam was found (determinism or seek parity failed) or the page reported an
+error; 2 usage; 3 a probe crashed twice. build_film.py reads code 3, so that a crash is not called a seam, and the
+first of the two lines always starts with 'canary: a probe crashed twice:', whatever the error is. With --json the
+report of such a run carries "probe_crashed": true, "probe", "error" and "first_error" and no verdict, and the lines
+go to stderr; the report of a run in which a probe was run again carries "reruns" (which probe, and what it failed
+with), and a run with no crash gives the report it always gave. As a QA gate both rows fail with the same words in
+their detail; a probe that was run again and gave a result is named at the end of each row's detail.
+
 Public API (gates/snapshot.py reuses the probe):
   probe(scene, times, mode, out_dir, prefix='', approach=1.0, fps=30, dpr=1.5, png=True) -> {t: path}, meta
   frame_hash(path) -> sha256 hex of the decoded RGB bytes
   compare(a, b, diff_png=None) -> {'identical', 'changed_pct', 'psnr'}
-  run_canary(scene, times, out_dir, fps=30, approach=1.0, cross_machine=False) -> report dict
+  run_canary(scene, times, out_dir, fps=30, approach=1.0, cross_machine=False, say=None) -> report dict
+                                                      (raises ProbeCrashed when a probe failed twice)
   GATE_NAMES = ['determinism', 'seek parity'];  run(ctx)
+
+--selftest first runs the rows on a crashed probe with a stand-in for probe() (no browser; --selftest --standin runs
+them alone). It then renders three scenes (it needs Chrome and puppeteer, like the gate): one that agrees three ways,
+one with per-call state that must fail seek parity, and (v5.3) the seek edges of gates/lint_scene.py
+seek_edge_scenes() put into ONE scene by seek_edges_scene(), each case in its own cell, at 0 s, 1 s and 2 s. The
+third part needs gsap in reach (node_modules, or NODE_PATH) and lib/motion.js; without them it is skipped with a note.
 """
 import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -221,12 +245,73 @@ def default_times(dur, fps=30, workers=3, cuts=(), max_times=8):
     return out[:max_times]
 
 
-def run_canary(scene, times, out_dir, fps=30, approach=1.0, cross_machine=False, project=None):
-    """Three probes, two verdicts. Returns {ok, determinism, parity, chrome, per_time: [...], errors}."""
+# ------------------------------------------------------------------------------------------------ a probe that crashes (v5.3)
+EXIT_CRASHED = 3                                       # the exit code of a run in which a probe crashed twice (1 = a seam was found); build_film.py reads it
+CRASH_PREFIX = 'canary: a probe crashed twice:'        # how the line that carries the error starts, on the command line and in a QA row
+NO_SEAM = 'no seam was found: the probe gave no frames to compare. The build, or this check, can be started again.'
+
+
+class ProbeCrashed(RuntimeError):
+    """A probe failed twice with something that is not a comparison result: the browser went away or did not start, the
+    probe timed out, or its output could not be read. No frames were compared, so nothing is known about a seam.
+    .error is the second failure as one line, .first the first one, .probe the probe that failed."""
+
+    def __init__(self, error, probe='', first=''):
+        RuntimeError.__init__(self, error)
+        self.error, self.probe, self.first = error, probe, first
+
+
+def _one_line(e, limit=600):
+    """What a probe failed with, as one line (probe() already keeps the last 400 characters of what node printed)."""
+    if isinstance(e, subprocess.TimeoutExpired):
+        return 'the probe did not finish within %g s' % e.timeout
+    s = ' '.join(str(e).split()).rstrip('.') or 'no message'
+    if not isinstance(e, RuntimeError):
+        s = '%s: %s' % (type(e).__name__, s)
+    return s if len(s) <= limit else s[:limit - 3] + '...'
+
+
+def crash_lines(e):
+    """The two lines the command line prints for a probe that crashed twice. The first is CRASH_PREFIX and the error."""
+    return ['%s %s' % (CRASH_PREFIX, e.error), 'canary: ' + NO_SEAM]
+
+
+def crash_sentence(e):
+    """The same words as one sentence: what a QA row says in its detail."""
+    return '%s %s. %s%s' % (CRASH_PREFIX, e.error, NO_SEAM[0].upper(), NO_SEAM[1:])
+
+
+def crash_report(e, times, out_dir):
+    """The --json report of a run in which a probe crashed twice: no verdict on either row."""
+    return {'ok': False, 'probe_crashed': True, 'probe': e.probe, 'error': e.error, 'first_error': e.first, 'determinism': None, 'parity': None,
+            'chrome': None, 'times': [float(t) for t in times], 'per_time': [], 'errors': [], 'reruns': [], 'out': out_dir}
+
+
+def run_canary(scene, times, out_dir, fps=30, approach=1.0, cross_machine=False, project=None, say=None):
+    """Three probes, two verdicts. Returns {ok, determinism, parity, chrome, times, per_time: [...], errors, out}.
+    v5.3: a probe that fails with something that is not a comparison result is run once more. When the second run gives a
+    result the canary goes on with it: the report gets `reruns` ([{probe, error}]) and `say`, a function that takes one
+    line, is told. When it fails again ProbeCrashed is raised: nothing was compared, so that is not a seam."""
     os.makedirs(out_dir, exist_ok=True)
-    c1, m1 = probe(scene, times, 'cold', out_dir, prefix='cold1_', fps=fps, project=project)
-    c2, m2 = probe(scene, times, 'cold', out_dir, prefix='cold2_', fps=fps, project=project)
-    st, m3 = probe(scene, times, 'stepped', out_dir, prefix='step_', approach=approach, fps=fps, project=project)
+    reruns = []
+
+    def take(label, mode, prefix, **kw):
+        try:
+            return probe(scene, times, mode, out_dir, prefix=prefix, fps=fps, project=project, **kw)
+        except Exception as e:                           # the browser went away, did not start, timed out, or printed nothing to read
+            first = _one_line(e)
+        try:
+            got = probe(scene, times, mode, out_dir, prefix=prefix, fps=fps, project=project, **kw)
+        except Exception as e:
+            raise ProbeCrashed(_one_line(e), label, first) from e
+        reruns.append({'probe': label, 'error': first})
+        if say:
+            say('canary: a probe was run again: the %s probe crashed (%s) and its second run gave a result' % (label, first))
+        return got
+
+    c1, m1 = take('cold #1', 'cold', 'cold1_')
+    c2, m2 = take('cold #2', 'cold', 'cold2_')
+    st, m3 = take('stepped', 'stepped', 'step_', approach=approach)
     rows, det_ok, par_ok = [], True, True
 
     def verdict(a, b, diff_png):
@@ -251,8 +336,11 @@ def run_canary(scene, times, out_dir, fps=30, approach=1.0, cross_machine=False,
         det_ok &= ok1; par_ok &= ok2
         rows.append(row)
     errors = m1['errors'] + m2['errors'] + m3['errors']
-    return {'ok': det_ok and par_ok and not errors, 'determinism': det_ok, 'parity': par_ok, 'chrome': m1.get('chrome'),
-            'times': [float(t) for t in c1], 'per_time': rows, 'errors': errors[:6], 'out': out_dir}
+    rep = {'ok': det_ok and par_ok and not errors, 'determinism': det_ok, 'parity': par_ok, 'chrome': m1.get('chrome'),
+           'times': [float(t) for t in c1], 'per_time': rows, 'errors': errors[:6], 'out': out_dir}
+    if reruns:                                           # a run in which no probe crashed gives the report it gave on 5.2.6, key for key
+        rep['reruns'] = reruns
+    return rep
 
 
 def _detail(rep, key, diffkey):
@@ -278,10 +366,16 @@ def run(ctx):
     dur = float(ctx.get('dur') or (ctx.get('timeline') or {}).get('total', 10))
     times = q.get('times') or default_times(dur, fps, int(cfg.get('workers', 3)), (ctx.get('timeline') or {}).get('cuts', []), int(q.get('max_times', 8)))
     out = os.path.join(ctx.get('project') or '.', 'out', 'canary')
-    rep = run_canary(ctx['scene_html'], times, out, fps=fps, approach=float(q.get('approach', 1.0)),
-                     cross_machine=bool(q.get('cross_machine', False)), project=ctx.get('project'))
-    return [('determinism', rep['determinism'] and not rep['errors'], _detail(rep, 'run_to_run', 'run_to_run_diff')),
-            ('seek parity', rep['parity'] and not rep['errors'], _detail(rep, 'parity', 'parity_diff'))]
+    try:
+        rep = run_canary(ctx['scene_html'], times, out, fps=fps, approach=float(q.get('approach', 1.0)),
+                         cross_machine=bool(q.get('cross_machine', False)), project=ctx.get('project'))
+    except ProbeCrashed as e:                            # v5.3: the check did not run. That is not a seam, and it is not a pass
+        return [('determinism', False, crash_sentence(e)), ('seek parity', False, crash_sentence(e))]
+    again = rep.get('reruns') or []                      # v5.3: a probe that crashed once and gave a result on its second run
+    note = '' if not again else '; %s run again after a crash (%s: %s)' % ('a probe was' if len(again) == 1 else '%d probes were' % len(again),
+                                                                           again[0]['probe'], again[0]['error'][:120])
+    return [('determinism', rep['determinism'] and not rep['errors'], _detail(rep, 'run_to_run', 'run_to_run_diff') + note),
+            ('seek parity', rep['parity'] and not rep['errors'], _detail(rep, 'parity', 'parity_diff') + note)]
 
 
 # ------------------------------------------------------------------------------------------------ selftest
@@ -310,6 +404,46 @@ GOOD_VALUE = "function value(t) { return Math.round(t * 1000).toLocaleString('en
 BAD_VALUE = "let pos = 0; function value(t) { pos += 2; return pos.toLocaleString('en-US'); }"
 
 
+# the seek edges (v5.3): gates/lint_scene.py seek_edge_scenes() writes one tiny scene per edge the kit's lint knows (a seek
+# that lands on a tween's start, from-only values, two writes at time zero, a hook at the playhead, the first frame, a
+# caption count, a hidden parent). The selftest renders them as ONE scene, each case in its own cell, so the cost is three
+# browser starts instead of three per case.
+EDGE_CELL = (760, 540, 0.42)                 # a case's own stage area in px, and the scale that fits four cells across 1280
+EDGE_TIMES = [0.0, 1.0, 2.0]                 # the first frame, a tween's start, a tween's end
+
+
+def seek_edges_scene(scenes):
+    """({name: html} of lint_scene.seek_edge_scenes()) -> (html, [names]): the first scene with every case put into it.
+    Each case keeps its own CSS, elements and MOTION block; its element ids and its block id get the case's number, so
+    seven blocks run side by side on one clock. Raises ValueError when a scene is not in the shape this function reads
+    (one <style>, the stage's elements, one MOTION.block('edge', ...) line)."""
+    names = sorted(scenes or {})
+    if not names:
+        raise ValueError('no seek-edge scene to combine')
+    w, h, s = EDGE_CELL
+    cols = max(1, int(1280 // (w * s)))
+    css, cells, blocks, first = [], [], [], None
+    for i, name in enumerate(names):
+        html = scenes[name]
+        style = re.findall(r'<style>(.*?)</style>', html, re.S)
+        stage = re.findall(r'<div id="stage">(.*?)</div>\s*<script', html, re.S)
+        block = re.findall(r"(?m)^MOTION\.block\('edge',.*$", html)
+        ids = re.findall(r'\bid="([A-Za-z][\w-]*)"', stage[0]) if len(stage) == 1 else []
+        if len(style) != 1 or len(block) != 1 or not ids:
+            raise ValueError('the seek-edge scene %s is not in the shape the canary combines' % name)
+        own = lambda text, i=i, ids=ids: re.sub(r'#(%s)(?![\w-])' % '|'.join(re.escape(x) for x in ids), lambda m: '#%s_%d' % (m.group(1), i), text)
+        css.append(own(style[0]))
+        cells.append('<div class="cell" style="left:%dpx;top:%dpx">%s</div>' % ((i % cols) * int(w * s), (i // cols) * int(h * s),
+                                                                              re.sub(r'\bid="([A-Za-z][\w-]*)"', lambda m, i=i: 'id="%s_%d"' % (m.group(1), i), stage[0])))
+        blocks.append(own(block[0]).replace("MOTION.block('edge'", "MOTION.block('edge_%d'" % i, 1))
+        first = first or (html, style[0], stage[0], block[0])
+    html, style0, stage0, block0 = first
+    cell_css = '.cell{position:absolute;width:%dpx;height:%dpx;overflow:hidden;transform:scale(%s);transform-origin:0 0}' % (w, h, s)
+    html = html.replace('<style>' + style0 + '</style>', '<style>' + '\n'.join(css) + '\n' + cell_css + '</style>', 1)
+    html = html.replace('<div id="stage">' + stage0 + '</div>', '<div id="stage">' + ''.join(cells) + '</div>', 1)
+    return html.replace(block0, '\n'.join(blocks), 1), names
+
+
 def selftest():
     d = tempfile.mkdtemp(prefix='canary_selftest_')
     os.makedirs(os.path.join(d, 'scenes'))
@@ -328,14 +462,194 @@ def selftest():
     bad_row = next((r for r in rb['per_time'] if not r['parity']), None)
     if bad_row:
         print('selftest  bad diff: %s' % bad_row.get('parity_diff'))
+    # v5.3: the seek edges, written the way the kit asks (gates/lint_scene.py seek_edge_scenes), in one scene; every case must
+    # agree three ways. Needs gsap and lib/motion.js; without them the part is skipped and said so
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import lint_scene as LS
+        base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        gs = LS.find_gsap()
+        motion = next((p for p in (os.path.join(base, 'lib', 'motion.js'), os.path.join(base, 'scenes', 'lib', 'motion.js')) if os.path.isfile(p)), None)
+    except Exception:
+        gs = motion = None
+    if gs and motion:
+        os.makedirs(os.path.join(d, 'scenes', 'lib'), exist_ok=True)
+        shutil.copy(gs, os.path.join(d, 'scenes', 'gsap.js')); shutil.copy(motion, os.path.join(d, 'scenes', 'lib', 'motion.js'))
+        try:
+            html, names = seek_edges_scene(LS.seek_edge_scenes('gsap.js', 'lib/motion.js'))
+        except ValueError as e:
+            print('selftest  seek edges: FAIL  %s' % e)
+            ok = False
+        else:
+            edges = os.path.join(d, 'scenes', 'seek_edges.html')
+            open(edges, 'w', encoding='utf-8').write(html)
+            re_ = run_canary(edges, EDGE_TIMES, os.path.join(d, 'out', 'seek_edges'), project=d)
+            print('selftest  seek edges, %d cases in one scene (%s): determinism %s  parity %s' % (len(names), ', '.join(names), re_['determinism'], re_['parity']))
+            if not re_['ok']:
+                print('selftest  seek edges: %s' % (re_['errors'] or [r for r in re_['per_time'] if not (r['run_to_run'] and r['parity'])]))
+            ok = ok and re_['ok']
+    else:
+        print('selftest  seek edges: skipped (gsap or lib/motion.js not in reach)')
     shutil.rmtree(d, ignore_errors=True)
     print('selftest  ' + ('PASS' if ok else 'FAIL'))
     return ok
 
 
+def _standin(crashes=(), seam=False):
+    """A stand-in for probe() (selftest, no browser): one small frame a time, drawn with Pillow. `crashes` holds the numbers
+    of the calls, counted from 1, that fail the way a lost browser does, or maps such a number to the exception to raise.
+    seam=True makes the stepped path draw another picture than the cold seek."""
+    calls = []
+
+    def fake(scene, times, mode, out_dir, prefix='', **kw):
+        from PIL import Image, ImageDraw
+        calls.append(mode)
+        n = len(calls)
+        if n in crashes:
+            given = crashes.get(n) if isinstance(crashes, dict) else None
+            raise given or RuntimeError('probe failed (4): Protocol error (Target.createTarget): Target closed (call %d)' % n)
+        files = {}
+        for t in times:
+            ts = '%.6f' % t
+            im = Image.new('RGB', (64, 36), (8, 42, 52))
+            x = 4 + int(round(t * 6)) % 30 + (14 if seam and mode == 'stepped' else 0)
+            ImageDraw.Draw(im).rectangle([x, 10, x + 11, 25], fill=(229, 107, 94))
+            p = os.path.join(out_dir, prefix + ts + '.png')
+            im.save(p)
+            files[ts] = p.replace(os.sep, '/')
+        return files, {'files': files, 'chrome': 'stand-in', 'errors': []}
+
+    fake.calls = calls
+    return fake
+
+
+def selftest_standin():
+    """v5.3, no browser: a probe that crashes is not a seam. probe() is stood in by _standin(): a probe that fails once and
+    then gives a result, one that fails twice, a seam, a seam after a crash, a clean run. Each is read as the command line
+    gives it (lines and exit code), as the report of run_canary() and as the two QA rows. The scratch folder is removed
+    after a clean run; a failed row keeps it and prints where it is."""
+    import contextlib
+    import io
+    import time
+    try:
+        import numpy  # noqa: F401  (compare() needs it to measure the seam)
+        import PIL  # noqa: F401
+    except ImportError as e:
+        print('selftest  crashed probe: skipped (%s is not installed)' % e.name)
+        return True
+    d = tempfile.mkdtemp(prefix='canary_standin_')
+    os.makedirs(os.path.join(d, 'scenes'))
+    scene = os.path.join(d, 'scenes', 'film.html')
+    open(scene, 'w', encoding='utf-8').write(_SCENE % GOOD_VALUE)
+    ok, real = True, globals()['probe']
+
+    def t(cond, msg):
+        nonlocal ok
+        print('selftest  %s  %s' % ('PASS' if cond else 'FAIL', msg)); ok = ok and bool(cond)
+
+    def cli(fake, *more):
+        """main() on the stand-in -> (exit code, the lines of stdout, the lines of stderr)."""
+        so, se = io.StringIO(), io.StringIO()
+        globals()['probe'] = fake
+        try:
+            with contextlib.redirect_stdout(so), contextlib.redirect_stderr(se):
+                code = main([scene, '--times', '0.5,1.0', '--out', os.path.join(d, 'out', 'cli')] + list(more))
+        finally:
+            globals()['probe'] = real
+        return code, so.getvalue().splitlines(), se.getvalue().splitlines()
+
+    def rows(fake):
+        """The two QA rows on the stand-in -> {name: (ok, detail)}."""
+        globals()['probe'] = fake
+        try:
+            return dict((n, (o, x)) for n, o, x in run({'scene_html': scene, 'project': d, 'fps': 30, 'dur': 6.0, 'cfg': {}, 'qa': {'canary': {'times': [0.5, 1.0]}}}))
+        finally:
+            globals()['probe'] = real
+
+    again = lambda lines: [ln for ln in lines if ln.startswith('canary: a probe was run again:')]
+    crashed = lambda lines: [ln for ln in lines if ln.startswith(CRASH_PREFIX)]
+    verdict = lambda lines: next((ln for ln in lines if ln.startswith('determinism ')), '')     # the last line of a run that finished
+
+    def report(lines):
+        """The --json report: stdout as one JSON document, or {} when it is not one."""
+        try:
+            return json.loads(chr(10).join(lines))
+        except ValueError:
+            return {}
+
+    # a clean run: three probes, no line about a crash, exit 0, and the report it gave on 5.2.6
+    fake = _standin()
+    code, out, err = cli(fake)
+    plain = report(cli(_standin(), '--json')[1])
+    t(code == 0 and fake.calls == ['cold', 'cold', 'stepped'] and not again(out) and not crashed(out) and not err
+      and verdict(out).startswith('determinism PASS | seek parity PASS') and sorted(plain) == ['chrome', 'determinism', 'errors', 'ok', 'out', 'parity', 'per_time', 'times'],
+      'no crash: three probes, exit 0, no line about a probe, and the --json report has the keys it had on 5.2.6 (%s)' % verdict(out)[:35])
+    # a probe that fails once and then gives a result: the canary goes on with it and says so in one line
+    fake = _standin(crashes=(2,))
+    code, out, err = cli(fake)
+    t(code == 0 and fake.calls == ['cold', 'cold', 'cold', 'stepped'] and len(again(out)) == 1 and 'the cold #2 probe crashed' in again(out)[0]
+      and 'Target closed (call 2)' in again(out)[0] and not crashed(out) and not err and verdict(out).startswith('determinism PASS | seek parity PASS'),
+      'a probe that crashes once is run again and its result is used: exit 0 and one line (%s)' % (again(out) or ['none'])[0][:110])
+    said = []
+    globals()['probe'] = _standin(crashes=(3,))
+    try:
+        rep = run_canary(scene, [0.5, 1.0], os.path.join(d, 'out', 'api'), project=d, say=said.append)
+    finally:
+        globals()['probe'] = real
+    t(rep['ok'] and 'probe_crashed' not in rep and rep['reruns'] == [{'probe': 'stepped', 'error': 'probe failed (4): Protocol error (Target.createTarget): Target closed (call 3)'}]
+      and len(said) == 1 and len(rep['per_time']) == 2, 'run_canary(): the report lists the probe that was run again, and say() got one line')
+    code, out, err = cli(_standin(crashes=(1,)), '--json')
+    doc = report(out)
+    t(code == 0 and doc.get('ok') is True and 'probe_crashed' not in doc and [r['probe'] for r in doc.get('reruns') or []] == ['cold #1'] and len(again(err)) == 1,
+      '--json: stdout is the report alone, with "reruns"; the line about the probe goes to stderr')
+    R = rows(_standin(crashes=(2,)))
+    t(all(o and 'a probe was run again after a crash (cold #2: probe failed (4)' in x for o, x in R.values()) and R['determinism'][1].startswith('identical at 2 times'),
+      'QA rows: both pass, and each detail says that a probe was run again (%s)' % R['determinism'][1][:110])
+    # a probe that fails twice: no verdict, the two lines, exit code 3. That is not a seam
+    fake = _standin(crashes=(1, 2))
+    code, out, err = cli(fake)
+    t(code == EXIT_CRASHED == 3 and fake.calls == ['cold', 'cold'] and len(out) == 2 and out[0] == CRASH_PREFIX + ' probe failed (4): Protocol error (Target.createTarget): Target closed (call 2)'
+      and out[0].startswith('canary: a probe crashed twice:') and 'no seam was found' in out[1] and 'can be started again' in out[1] and not verdict(out) and not err,
+      'a probe that crashes twice: exit 3, the line with the error of the second crash, then the line that says no seam was found (%s)' % (out or ['none'])[0][:100])
+    code, out, err = cli(_standin(crashes=(3, 4)), '--json')
+    doc = report(out)
+    t(code == 3 and doc.get('probe_crashed') is True and doc.get('ok') is False and doc.get('probe') == 'stepped' and '(call 4)' in str(doc.get('error')) and '(call 3)' in str(doc.get('first_error'))
+      and doc.get('determinism') is None and doc.get('parity') is None and len(crashed(err)) == 1 and not crashed(out),
+      '--json: the report carries "probe_crashed": true, the probe and both errors, and no verdict; exit 3')
+    R = rows(_standin(crashes=(2, 3)))
+    t(all(not o and x.startswith(CRASH_PREFIX) and 'Target closed (call 3). No seam was found' in x and 'can be started again' in x for o, x in R.values()) and len(R) == 2,
+      'QA rows: both fail with the same sentence, and neither names a mismatch (%s)' % R['seek parity'][1][:100])
+    code, out, err = cli(_standin(crashes={1: subprocess.TimeoutExpired(['node', 'probe_frames.js'], 600), 2: OSError('node is not on the path')}))
+    code2, out2, err2 = cli(_standin(crashes={2: ValueError('Expecting value: line 1 column 1 (char 0)')}))
+    t(code == 3 and out[:1] == [CRASH_PREFIX + ' OSError: node is not on the path'] and _one_line(subprocess.TimeoutExpired(['node'], 600)) == 'the probe did not finish within 600 s'
+      and code2 == 0 and len(again(out2)) == 1 and 'crashed (ValueError: Expecting value: line 1 column 1 (char 0))' in again(out2)[0]
+      and _one_line(RuntimeError('probe failed (4): a' + chr(10) + '   b.' + chr(10))) == 'probe failed (4): a b' and len(_one_line(ValueError('x' * 900))) == 600,
+      'a timeout, a start that fails and output that cannot be read are crashes like a lost browser; the error is one line of at most 600 characters')
+    # a seam is reported exactly as before: exit 1, the rows name the mismatch, and a rerun does not hide it
+    fake = _standin(seam=True)
+    code, out, err = cli(fake)
+    R = rows(_standin(seam=True))
+    t(code == 1 and fake.calls == ['cold', 'cold', 'stepped'] and verdict(out).startswith('determinism PASS | seek parity FAIL') and not again(out) and not crashed(out)
+      and R['determinism'][0] and not R['seek parity'][0] and R['seek parity'][1].startswith('first mismatch t=0.50') and 'crash' not in R['seek parity'][1],
+      'a seam: exit 1 and the mismatch in the row, with no word about a crash (%s)' % R['seek parity'][1][:80])
+    code, out, err = cli(_standin(crashes=(1,), seam=True))
+    t(code == 1 and len(again(out)) == 1 and verdict(out).startswith('determinism PASS | seek parity FAIL'), 'a seam found after a probe was run again is still a seam: exit 1')
+    if ok:
+        for _ in range(3):                               # tried again when another program still holds one of its files
+            shutil.rmtree(d, ignore_errors=True)
+            if not os.path.exists(d):
+                break
+            time.sleep(0.3)
+        t(not os.path.exists(d), 'the scratch folder is removed after a clean run')
+    print('selftest  crashed probe: %s' % ('PASS' if ok else 'FAIL  (the scratch folder is kept: %s)' % d))
+    return ok
+
+
 def main(argv):
     if '--selftest' in argv:
-        return 0 if selftest() else 1
+        if '--standin' in argv:                          # the rows on a crashed probe alone: no browser
+            return 0 if selftest_standin() else 1
+        return 0 if (selftest_standin() and selftest()) else 1
     args = [a for a in argv if not a.startswith('--')]
     def opt(name, default=None):
         if name in argv and argv.index(name) + 1 < len(argv):
@@ -361,8 +675,17 @@ def main(argv):
         if os.path.exists(tl):
             cuts = json.load(open(tl)).get('cuts', [])
         times = default_times(float(dur), fps, workers, cuts)
-    rep = run_canary(scene, times, out, fps=fps, approach=approach, cross_machine='--cross-machine' in argv, project=project)
-    if '--json' in argv:
+    as_json = '--json' in argv
+    say = (lambda line: print(line, file=sys.stderr)) if as_json else print      # with --json the report alone goes to stdout
+    try:
+        rep = run_canary(scene, times, out, fps=fps, approach=approach, cross_machine='--cross-machine' in argv, project=project, say=say)
+    except ProbeCrashed as e:                            # v5.3: not a seam: the two lines and exit code 3, which build_film.py reads
+        if as_json:
+            print(json.dumps(crash_report(e, times, out), indent=1, default=str))
+        for line in crash_lines(e):
+            say(line)
+        return EXIT_CRASHED
+    if as_json:
         print(json.dumps(rep, indent=1, default=str))
     else:
         print('canary  chrome %s  %d times: %s' % (rep['chrome'], len(rep['times']), ', '.join('%.2f' % t for t in rep['times'])))

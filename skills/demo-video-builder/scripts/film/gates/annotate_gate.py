@@ -35,6 +35,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -419,7 +420,14 @@ def _selftest():
     d_clear, _ = ink_density(g, fallback_points('circle', R(KPI)))
     check('ink_density (fallback geometry): strike through text %.2f, circle around figure %.2f' % (d_text, d_clear), d_text > 0.5 and d_clear < 0.5)
     check('load_clicks reads down events', load_clicks(os.path.join(tmp, 'events.jsonl')) == [(400.0, 900.0, 4.2)])
-    print('\n%s  (%.1f s)  %s' % ('SELFTEST PASS' if ok else 'SELFTEST FAIL', time.time() - T0, tmp))
+    if ok:                                                # the scratch folder goes after a clean run; a failed row keeps it and prints where it is
+        for _ in range(3):                                # tried again when another program still holds one of its files
+            shutil.rmtree(tmp, ignore_errors=True)
+            if not os.path.exists(tmp):
+                break
+            time.sleep(0.3)
+        check('the scratch folder is removed after a clean run', not os.path.exists(tmp))
+    print('\n%s  (%.1f s)  %s' % ('SELFTEST PASS' if ok else 'SELFTEST FAIL', time.time() - T0, 'scratch folder removed' if ok else 'the scratch folder is kept: ' + tmp))
     return 0 if ok else 1
 
 

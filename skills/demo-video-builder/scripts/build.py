@@ -18,7 +18,11 @@ Requires: ffmpeg + ffprobe on PATH.
 """
 import os
 import subprocess
+import credit
 from demo_config import BEATS, SRC, OPENER, OUTRO, W, H, FPS
+
+# the delivery colour policy (colour.py beside this file); None in a project scaffolded before 5.3
+COL = getattr(credit, "colour_tool", lambda: None)()
 
 HERE   = os.path.dirname(os.path.abspath(__file__))
 VO_DIR = os.path.join(HERE, "vo")
@@ -93,13 +97,14 @@ def build_beat(b):
         filters.append(f"zoompan=z='{z}':d=1:x='(iw-iw/zoom)*{fx}':y='(ih-ih/zoom)*{fy}':"
                        f"s={W}x{H}:fps={FPS}")
 
-    chain += ",".join(filters) + "[v]"
+    # the colour conversion comes last: ffmpeg's drawbox paints with BT.601 arithmetic, so the chrome bar and the masks
+    # are drawn on the recording as it is (as in 5.2.6) and the finished picture is converted once
+    chain += ",".join(filters + ([COL.head("video", src=SRC), COL.finish()] if COL else [])) + "[v]"
     fc += chain
 
     vpath = os.path.join(CLIPS, bid + "_v.mp4")
     run(["ffmpeg", "-y", "-i", SRC, "-filter_complex", fc, "-map", "[v]", "-an",
-         "-r", str(FPS), "-c:v", "libx264", "-preset", "medium", "-crf", "19",
-         "-pix_fmt", "yuv420p", vpath])
+         "-r", str(FPS), "-c:v", "libx264", "-preset", "medium", "-crf", "19"] + (COL.enc() if COL else ["-pix_fmt", "yuv420p"]) + [vpath])
 
     # 5) attach audio: narration (delayed) or silence
     apath = os.path.join(CLIPS, bid + ".mp4")
@@ -124,16 +129,19 @@ def normalize_bookend(src, name):
     out = os.path.join(CLIPS, name)
     vf = (f"scale={W}:{H}:force_original_aspect_ratio=decrease,"
           f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={FPS}")
+    if COL:
+        vf = ",".join([COL.head("video", src=src), COL.scale(W, H, extra="force_original_aspect_ratio=decrease"),
+                       f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2", "setsar=1", f"fps={FPS}", COL.finish()])
     if has_audio(src):
         run(["ffmpeg", "-y", "-i", src, "-vf", vf,
-             "-c:v", "libx264", "-preset", "medium", "-crf", "19", "-pix_fmt", "yuv420p",
-             "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", out])
+             "-c:v", "libx264", "-preset", "medium", "-crf", "19"] + (COL.enc() if COL else ["-pix_fmt", "yuv420p"]) +
+            ["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", out])
     else:
         run(["ffmpeg", "-y", "-i", src, "-f", "lavfi", "-i",
              "anullsrc=channel_layout=stereo:sample_rate=48000", "-vf", vf,
              "-map", "0:v", "-map", "1:a", "-shortest",
-             "-c:v", "libx264", "-preset", "medium", "-crf", "19", "-pix_fmt", "yuv420p",
-             "-c:a", "aac", "-b:a", "192k", out])
+             "-c:v", "libx264", "-preset", "medium", "-crf", "19"] + (COL.enc() if COL else ["-pix_fmt", "yuv420p"]) +
+            ["-c:a", "aac", "-b:a", "192k", out])
     return out
 
 
@@ -175,11 +183,10 @@ if __name__ == "__main__":
 
     final = os.path.join(OUT, "demo.mp4")
     pre = os.path.join(CLIPS, "precredit.mp4")
-    run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", lst,
-         "-c:v", "libx264", "-preset", "medium", "-crf", "19", "-pix_fmt", "yuv420p",
-         "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", pre])
+    run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", lst] + (["-vf", COL.finish()] if COL else []) +
+        ["-c:v", "libx264", "-preset", "medium", "-crf", "19"] + (COL.enc() if COL else ["-pix_fmt", "yuv420p"]) +
+        ["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", pre])
     # MANDATORY: the FDE Demo Builder end-screen credit (credit.py). Not optional, no flag to skip.
-    import credit
     credit.stamp(pre, final)
     if not credit.check(final):
         raise SystemExit("REFUSING: the FDE Demo Builder credit is not legible on the end screen.")

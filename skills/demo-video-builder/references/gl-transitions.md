@@ -4,6 +4,28 @@ Two pictures in, one out, at a progress the clock computes. Every effect is a fr
 textures, drawn on demand inside `frame(t)` — never in a loop. The render default is software GL
 (SwiftShader behind ANGLE), so the pixels do not depend on the laptop.
 
+## Which films may use a shader seam (v5.3)
+
+A shader seam is an accent between cards. Two `film.json` keys now decide where else it may go: the motion
+register (`look register`, `motion-register.md`) and the camera policy (`camera locked`, `product-camera.md`).
+No film puts a shader between two product screens.
+
+| The film | Between two cards | With footage on one side |
+|---|---|---|
+| no `register` key (a film made before 5.3) | allowed | allowed inside the ≤ 0.5 s rule below |
+| `register: showreel` | allowed | allowed inside the ≤ 0.5 s rule |
+| `register: product` | allowed | fails `look register` (an effect over footage), unless `qa.json` `look_register.allow` names the row with a reason |
+| `register: boardroom` | fails `look register` (a GL accent) | fails |
+
+The camera policy adds one rule in every register. On a locked film the four shaders that displace the picture
+(`crossWarp`, `slitScan`, `chromaSplit`, `warpDissolve`) are refused when their window lies over a footage shot,
+which leaves `lightLeak`, `flashWhite` and `iris` next to footage.
+
+The joins of a locked film are not shaders: a plain cut inside a run, and the ledger's dissolve
+(`type: "dissolve"`) at a time skip, at a change of surface and between a card and the product
+(`joins-and-page-fades.md`). The four film templates use those; only the booth trailer, a `showreel` film, keeps
+one shader accent (`flashWhite` into its proof card).
+
 ## What a cut can be
 
 | Transition | Window | What the eye sees | Numbers |
@@ -21,10 +43,13 @@ window and that window is ≤ 0.5 s — so `lightLeak` and `iris` must be given 
 `from()` or `to()` is the footage lane; their longer defaults are for card ↔ card cuts. Next to footage the
 cut sits early in the window (`split 0.15`: 0.075 s = 2 frames at 30 fps before the cut on the footage side,
 where the leak's envelope is still dim) so **no more than 2 frames of visible tint** land on product pixels;
-the bright moment belongs to the card side. Check it on the contact sheet of the window edges (the sample's
-`answer->close` row: footage → recreated close card). The leak and the dissolve belong between recreated
-cards or card ↔ footage; **never between two product screens** — a dissolve there implies a continuity that
-did not happen. Three guards: `seams.json` rows of `type: gl` are clamped to 0.1–0.5 s by `lib/seams.js`; the
+the bright moment belongs to the card side. Check it on the contact sheet of the window edges (for example an
+`answer->close` row: footage → recreated close card). The leak and the shader dissolve belong between recreated
+cards or card ↔ footage; **never between two product screens**. Two product screens are joined by a cut inside a
+run or by the ledger's plain dissolve (`type: "dissolve"`, no shader: `joins-and-page-fades.md`), which shows a
+time skip or a change of surface and displaces nothing. On a locked film the four shaders that displace the
+picture (`crossWarp`, `slitScan`, `chromaSplit`, `warpDissolve`) are refused wherever their window lies over a
+footage shot. Three guards: `seams.json` rows of `type: gl` are clamped to 0.1–0.5 s by `lib/seams.js`; the
 lint (`gl_transition_over_footage`) refuses the static case; and `GL.cutTransition` resolves `from()` / `to()`
 once at registration and throws when `dur` > 0.5 s and either side is the footage lane (the runtime twin — a
 thunk that returns `#clipImg` with the 0.7 s default no longer renders).
@@ -34,8 +59,10 @@ thunk that returns `#clipImg` with the 0.7 s default no longer renders).
 `vignette` (0.75·amount darkening outside a superellipse, mid .78, feather .45), `grain` (hash noise
 seeded by the integer frame index, midtone-masked, size 1.5·dpr px), `bloom` (threshold 0.72, knee 0.1,
 9-tap separable blur at half resolution, screen-combined, amount 0.55), `chromaticAberration` (0.25 %
-radial). `GL.pass` and `GL.chain` throw when the texture came from the footage lane (except `copy`, the
-sanctioned slow push via a `MOTION` proxy).
+radial). `GL.pass` and `GL.chain` throw when the texture came from the footage lane, except `copy`: a plain copy
+with an optional zoom about a centre, which 5.2 used for a slow push of a still through a `MOTION` proxy. Do not
+zoom a product still that way on a locked film: the camera rows read the lane and do not see it, and
+`look register` fails a `GL` call that names the lane in the `product` and `boardroom` registers.
 
 ## How a scene uses it
 
@@ -63,12 +90,16 @@ subtree back synchronously, so `GL.snapshotToCanvas` refuses one with instructio
 ## The ledger rows (`seams.json`, `type: "gl"`)
 
 ```json
-{ "id": "title->notebook", "type": "gl", "technique": "chromaSplit", "cut": "P.nb", "dur": 0.35, "split": 0.5,
-  "act": "demo", "cause": "chapter" }
+{ "id": "hook->title", "type": "gl", "technique": "chromaSplit", "cut": "P.title", "dur": 0.35, "split": 0.5,
+  "act": "open", "cause": "chapter" }
 ```
 
+The row joins two cards, so it passes under every camera policy and in every register but `boardroom`, where any
+shader row fails. The same shader into a product screen (`"cut": "P.nb"`) is refused on a locked film, because
+`chromaSplit` displaces the picture, and fails `look register` in the `product` register.
+
 A gl row has no exit/entry vectors: the two sides are textures and the window (`dur`, `split` before/after the
-cut) *is* the transition. `SEAM.glSeams()` resolves the rows to `{id, at, dur, name, cause, opts}` for the scene;
+cut) *is* the transition. `SEAM.glSeams()` resolves the rows to `{id, at, dur, split, name, cause, opts}` for the scene;
 `export_timeline.js` writes them to `out/timeline.json → glSeams`; `seam_gate.py` measures them. Validation:
 `technique` must name one of the seven; `dur` within 0.1–0.5 s; the technique set counts toward the ≤ 3 per
 film. `flashWhite` and `lightLeak` brighten by design and are exempt from the luma-spike check (`seam flash`).
@@ -80,10 +111,11 @@ row wins and the hook is ignored.
 | from → to | allowed | why |
 |---|---|---|
 | card → card | every transition, finishing on either side | both sides are ours |
-| card → footage, footage → card | chromaSplit, flashWhite, iris, crossWarp, slitScan at ≤ 0.5 s; leak and dissolve only at `dur 0.5, split 0.15`, intensity ≤ 0.6, with the card side carrying the light | the footage texture is sampled, never displaced beyond the window; ≤ 2 frames of visible tint on the footage side; `passes` apply to the card side only |
-| footage → footage | **none** — a hard cut on a `cut-the-curve` row | a dissolve between product screens fabricates continuity |
+| card → footage, footage → card | chromaSplit, flashWhite, iris, crossWarp, slitScan at ≤ 0.5 s; leak and dissolve only at `dur 0.5, split 0.15`, intensity ≤ 0.6, with the card side carrying the light. On a locked film only flashWhite, iris and the leak; in the `product` and `boardroom` registers none (the table at the top) | the footage texture is sampled, never displaced beyond the window; ≤ 2 frames of visible tint on the footage side; `passes` apply to the card side only |
+| footage → footage | **no shader**: a cut inside a run, or a `type: "dissolve"` row for a time skip or a change of surface | a shader between two product screens warps or tints product pixels on both sides |
 | any, `dur` > 0.5 s over footage | **refused** by the ledger, the lint and `GL.cutTransition` itself | half a second is the longest a product frame may be touched |
-| whip / zoom kinds (`slitScan`, `crossWarp`, `iris`) | need a `cause` | a direction change without a cause reads as an error |
+| the kinds that travel (`slitScan`, `crossWarp`, `iris`) | give the row a `cause` | a direction change without a cause reads as an error. The ledger lint asks for a cause only on a shader whose name starts with `whip`, `zoom` or `cinematic`, which none of the seven does, so this one is the author's to keep |
+| `crossWarp`, `slitScan`, `chromaSplit`, `warpDissolve` with their window over a footage shot, on a locked film | **refused** by the seam lint; `camera locked` fails the row | they scale or move product pixels: `crossWarp` travels 18 % of the frame and zooms 12 %, `slitScan` slides its slices, `chromaSplit` zooms 1.5 %, `warpDissolve` bends both pictures |
 
 Footage may sit on a side only if that texture is never displaced outside the window; on the last frame the
 lane draws the real file plain.
@@ -104,7 +136,11 @@ last `GL.drive` of a window is composited before the shot (`deterministic-render
 
 ## Gates
 
-`determinism` (the gl canary: two renders identical and the same `gl_renderer` in the receipt) · `effects off footage`
+`determinism` (the canary: two cold renders of the sampled frames identical, or invisibly close at PSNR ≥ 60 dB with
+no pixel off by more than 24 levels; the receipt and the take ledger record `gl` and `gl_renderer` for a person to
+compare) · `effects off footage`
 (no `GL.pass` / `GL.chain` on the lane, `grade_gate`) · `seam ledger` (gl rows valid, ≤ 0.5 s, techniques ≤ 3)
 · `seams move` / `seam flash` on gl rows (brightening kinds exempt) · lint: one GL owner per scene
-(`getContext('webgl2')` only in `lib/shaders.js` and `lib/title3d.js`), `cutTransition` over footage ≤ 0.5 s.
+(`getContext('webgl2')` only in `lib/shaders.js`, `lib/title3d.js`, `lib/reel.js` and, since 5.3, the 3D world kit
+`lib/world3d.js` with `lib/filmback.js`), `cutTransition` over footage ≤ 0.5 s · v5.3: `look register` (a shader
+row against the film's register) and `camera locked` (a displacing shader over a footage shot of a locked film).

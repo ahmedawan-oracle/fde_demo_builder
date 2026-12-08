@@ -6,8 +6,9 @@ scipy>=1.11          # audio/sfx_synth.py + fx_chain.py filters, tools/cursor_tr
 # optional extras (uncomment what you need):
 # scikit-learn>=1.3     # BRAND_KIT_ENGINE=sklearn cross-check of the brand kit's colour clustering
 # winocr                # leak gate OCR on Windows (the OS text recogniser)
-# rapidocr-onnxruntime onnxruntime opencv-python-headless   # leak gate OCR on other platforms
-# faster-whisper>=1.0   # word-timestamps to sync the v1/v2 opener/outro beats to the narration
+# rapidocr-onnxruntime onnxruntime opencv-python-headless   # leak gate OCR on other platforms; opencv is also the face finder of tools/people_check.py
+# faster-whisper>=1.0   # word-timestamps to sync the v1/v2 opener/outro beats to the narration; also the QA rows voice heard / voice sync (gates/voice_gate.py), which need a local model folder (qa.json voice_check.model, else FDE_WHISPER_MODEL_PATH)
+# pillow-heif            # HEIC and HEIF stills read by tools/ingest.py (ffmpeg reads them when the package is absent)
 
 # Also required on PATH (not pip):
 #   ffmpeg + ffprobe  (>= 6)

@@ -30,8 +30,11 @@ never clicks. Change a recipe and only that file's md5 changes. `sfx_place.ensur
 
 Cues come from three places and are never invented:
 
-- **seams** — every cut in `out/timeline.json` (or a numeric `seams.json`) is a whoosh; a cut whose `cause` is
-  `impact` or `chapter` is an impact-low. The row's `act` is kept.
+- **seams** — every cut row in `out/timeline.json` (or a numeric `seams.json`) is a whoosh; a cut whose `cause` is
+  `impact` or `chapter` is an impact-low. The row's `act` is kept. Only rows of type `cut` (the default) give a
+  cue. A v5.3 ledger dissolve (`"type": "dissolve"`) and a plain cut (`"type": "plain"`) give none, and neither
+  does a `gl` row, so on a locked film the joins between product screens are silent unless a sync point names a
+  sound. `"sfx": false` on a row silences that one cut.
 - **sync points** — blocks return `sync()` (`BL2.countUp` → land; `chatReveal` → send, stream, answered); the
   scene pushes them to `window.__sync` as `'<block>:<kind>'` with `kind` / `act`; `export_timeline.js` writes
   them into `out/timeline.json`. Hand-authored moments live in `sync.json`:
@@ -97,18 +100,29 @@ to −3.0 dB within 0.4 dB at the seam.
 python audio/envelope.py --seams out/timeline.json --breathe -3 --swell <climax_t> --total <T> --wav out/bedenv_<name>.wav --json out/env_<name>.json
 ```
 
-`film.json`: `"sfx": "out/sfx_<name>.wav", "sfx_db": 0, "bed_env": "out/bedenv_<name>.wav"`.
+`film.json`: `"sfx": {"auto": true}` and, on a film with a bed, `"bed_env": true` (a −3 dB breathe at every cut) or
+`"bed_env": {"breathe": -3, "swell": "climax", "swell_dur": 2.0, "max_slope": 6}` (`"swell"` takes `"climax"`, the
+climax point of `sync.json`, or a time in seconds). With these keys `build_film.py` places the cues, renders
+`out/sfx_<name>.wav` and writes the gain curve to `out/bedenv_<name>.wav` itself. A stem made by hand goes in as
+`"sfx": "out/sfx_<name>.wav", "sfx_db": 0`. `bed_env` takes no path: the build does not read a gain curve rendered
+by hand.
 
 ## Checklist and gates
 
 1. `sfx_synth --out audio/sfx` (once; regenerated automatically if missing).
 2. Publish block sync points; write `sync.json` for flash / stamp / climax.
 3. `sfx_place … --render … --json …`; read the dropped list.
-4. `envelope --seams out/timeline.json --breathe -3 --swell <climax> --total <T> --wav …`.
+4. `envelope --seams out/timeline.json --breathe -3 --swell <climax> --total <T> --wav …` to read the curve by hand;
+   in a build, `"bed_env"` in `film.json` makes it.
 5. Chains by bus in `film.json → fx`; read the before/after numbers in the reports.
 
 Gates (`sfx_gate`): `sfx word-safe` (every cue except the riser ≥ 0.15 s from every loud word onset; drops are
 a WARN detail) · `sfx one impact` (one impact-low per act; a second is demoted) · `sfx level` (stem peak between
 −24 and −16 dBFS; the stem adds 0.1–3 LU to the bed). qa.json keys:
-`sfx_guard_s` 0.15, `sfx_peak_min` −24, `sfx_peak_max` −16, `sfx_lu_min` 0.1, `sfx_lu_max` 3.0. Selftests on all
+`sfx_guard_s` 0.15, `sfx_peak_min` −24, `sfx_peak_max` −16, `sfx_lu_min` 0.1, `sfx_lu_max` 3.0. The fourth row of
+the module, `cue sync`, proves every placed cue on its frame after the mux (`cue-sync.md`). Selftests on all
 four tools run under 60 s even on a loaded machine (`sfx_synth` 7–20 s, `sfx_place` 11–26 s).
+
+`python audio/sound_sheet.py` (v5.3) lists every effect of the built film with its time, its peak, its level over
+the bed in the second before it and its tail, beside every narration sentence, pause and bed part. The sheet is
+headed "measured, not heard": it says what a listener will meet, and a person still listens (`voice-check.md`).

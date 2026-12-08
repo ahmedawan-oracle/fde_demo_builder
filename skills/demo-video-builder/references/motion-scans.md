@@ -3,6 +3,11 @@
 Three failures a frame-by-frame eye catches and an average does not. They live in `gates/motion_diag.py` as flags
 and the first also rides along as a WARN inside the `motion traced` gate.
 
+v5.3 adds a scan of every frame beside these. `shot edges` reads the film frame by frame for a change of picture
+inside a shot, `luma steps` for a one-frame brightness pop, step or dip, and `python gates/shot_edges_gate.py
+--luma <film.mp4>` lists every cut, short shot, pop, step and dip of any film, with no project around it
+(`shot-hygiene.md`). The scans below work at 10 fps on frame differences and on a recovered camera; use both.
+
 ## `--spikes` — the single-frame jump
 
 ```
@@ -28,6 +33,12 @@ halves the same way. When one half moves and the other does not — a shift diff
 difference over 0.01 with either half moving — the camera did not move; one element did. That is a partial pan: a
 slide that pretends to be a camera move, or a card drifting under a still frame. Exit 1 when any interval
 disagrees; the printout shows both halves' numbers and marks `PARTIAL`.
+
+The scan recovers a camera from the pixels and does not know the camera policy. On a locked film
+(`product-camera.md`) no product shot has a camera move: what the scan measures there is the page's own scroll and
+whatever a card does. Before calling a `PARTIAL` on a product shot a fault, hold it against the shot's scroll steps
+in `out/camera_curves.json`. A card that drifts under a still frame is a finding on every film: an element that
+has arrived stays put (`motion-doctrine.md` Part 5).
 
 ## `--roster` — who arrived, who left
 

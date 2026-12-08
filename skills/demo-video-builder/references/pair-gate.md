@@ -18,6 +18,14 @@ OCR runs through the backends the leak gate uses (`gates/leak_gate.py pick_backe
 Without an engine the two OCR gates PASS with a `WARN no OCR engine` note — never a silent pass; the anchor gate
 needs no engine and always runs.
 
+The gate chooses no time: it reads the START and END stills that `gates/snapshot.py --pairs` wrote
+(`out/pairs/pairs.json`). v5.3: for a segment that leaves through a ledger dissolve, a card or a footage shot,
+that END still is taken 0.3 s before the window opens, not 0.1 s. The frames next to a dissolve are softer in the
+encoded film, and the text engine misread a tight letter pair there (`frame-pairs-and-approvals.md`).
+
+Known limit, as on 5.2.6: the two OCR gates read words that begin with an ASCII letter and compare them by their
+ASCII letters and digits. Text in another script on an end frame is not compared with the plan.
+
 ## Why pixels for the anchors
 
 A headline that drifts 3 px between the first and the last frame reads as a flicker at the cut and as sloppiness

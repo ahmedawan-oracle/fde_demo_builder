@@ -33,6 +33,18 @@ authored scene or library file where a `stroke-dashoffset` animation shares the 
 `vector-effect: non-scaling-stroke` (CSS, attribute or `setAttribute`). Drop the effect on every path that draws on,
 or scale the dash length by the path's transform.
 
+A second fault of the same draw-on shows before it starts (`draw_on_end_cap`, a warning since 5.3). With a dash
+and a gap both as long as the path and a hidden offset equal to the dash, the next dash begins exactly where the
+path ends, and on some paths its round or square cap shows there as a dot until the draw begins (measured in Chrome:
+at the path end, not at the start). Three fixes: a gap longer than the path with the hidden offset one pad beyond the
+dash (dash `L`, gap `L + 2·pad`, offset from `L + pad` to 0, with a pad of at least half the stroke width;
+`lib/charts.js` uses 3 px on a 3 px stroke on a film with a camera policy), `opacity: 0` until the draw starts, or
+a butt cap while drawing. `CHART.dashCover(400, 400, 400, 400, 1.5)` returns the two stretches the caps of the old
+pattern reach, `[[0, 1.5], [398.5, 400]]`; with the longer gap it returns `[]`.
+
+The lane's marker highlight (`kind: 'mark'`, `product-camera.md`) draws on by a clip-path, and its underline
+(`kind: 'line'`) by its width. Neither uses a dash, so neither rule applies to them.
+
 ## 3. Captions may own their shape — `overlay_gate` `caption shape`, explicit limits
 
 The lane's per-style limits (words and characters per line) assume word-group captions. A film that regroups the
@@ -40,6 +52,11 @@ lane into whole spoken clauses (`captions.json` grouping) knows its own shape: w
 `caption_max_words` and `caption_max_chars_per_line`, `caption shape` uses those numbers as the limits instead of
 clamping them to the style's own. The pixel measurement stays the hard constraint either way — a line may never
 measure more than 92 % of its box. Setting one key without the other keeps the old behaviour (tighten only).
+
+One kind of cue is measured differently since 5.3. A phrase cue (`"finished": true` in
+`out/caption_groups.json`, which `lib/captions.js` writes for a script without spaces between words) is one
+phrase shown whole: its tokens are not counted as words, and a line is held to the character limit in display
+cells, where a full-width character takes two, instead of the pixel measure (`second-language.md`).
 
 Selftests: `python gates/overflow_gate.py --selftest` (the judge on synthetic measurements) and `--selftest --chrome`
 (a tiny scene through the real probe: a pill that overflows throughout, a line that appears and overflows at 2 s);

@@ -1,0 +1,26 @@
+{
+ "_comment": "The names a film may say and show. Copy to glossary.json (film.json \"glossary\"). name: said in full on first mention. short and after_first: only after the full name has been said. never: banned everywhere, spoken, captioned or on screen (whole word, any case, also letter by letter). say: what the voice reads, when the engine needs another spelling than the name. display: what captions and screens show. spoken: a written abbreviation and the spelling the voice needs. retired: words banned in narration and on screen. Read by narration_lint.py before any speech is synthesized, and in QA by the rows narration terms (spoken lines) and screen terms (captions and on-screen text). See references/narration-writing.md.",
+ "terms": [
+  {
+   "name": "Acme Console",
+   "short": "the console",
+   "after_first": [],
+   "never": ["Acme Portal"],
+   "say": "Acme Console",
+   "display": "Acme Console"
+  },
+  {
+   "name": "Acme Data Cloud",
+   "short": "Data Cloud",
+   "after_first": ["the platform"],
+   "never": ["ADC", "Acme DC"],
+   "say": "Acme Data Cloud",
+   "display": "Acme Data Cloud"
+  }
+ ],
+ "spoken": {
+  "SQL": "S Q L",
+  "API": "A P I"
+ },
+ "retired": ["instantly"]
+}

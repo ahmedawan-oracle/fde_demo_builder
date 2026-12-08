@@ -36,10 +36,13 @@ Rules the list encodes (measured on our own footage):
   * reverse is a real tool (a pull-back shot cut from a push-in; an undo shown as an undo) and footage.js plays it frame-exact.
 Stdlib + Pillow (+ ffmpeg for `render` and for mp4 sources).
 """
-import argparse, json, math, os, re, subprocess, sys, tempfile
+import argparse, json, math, os, re, shutil, subprocess, sys, tempfile
 
 if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import colour as COL                                 # the delivery colour policy (references/delivery-colour.md)
 
 COLS = ('clip', 'length', 'start', 'speed', 'reverse')
 MAX_SPEED, MIN_SPEED = 1.6, 0.5
@@ -294,39 +297,46 @@ def bump(src_text, replacements):
 
 # ------------------------------------------------------------------------------------------------ preview
 def render(rows, project, out, broll='broll', fps_film=30):
-    """ffmpeg assembly of the resolved list: trim window → reverse → speed → pad (clone last frame) → exactly length·fps frames."""
+    """ffmpeg assembly of the resolved list: trim window → reverse → speed → pad (clone last frame) → exactly length·fps frames.
+    The segments are encoded in a work folder in the system temp folder. It is removed when the preview is written and
+    when a step fails: `out` lies outside it, and nothing this function returns points into it."""
     tmp = tempfile.mkdtemp(prefix='cutlist_')
-    segs = []
-    for i, r in enumerate(rows):
-        m = clip_meta(project, r['clip'], broll)
-        fps = m['fps']
-        count = r['to'] - r['from'] + 1
-        want = int(round(r['length'] * fps_film))
-        filt = []
-        if r['reverse']:
-            filt.append('reverse')
-        filt.append('setpts=PTS/%.6f' % r['speed'])
-        filt.append('fps=%d' % fps_film)
-        filt.append('tpad=stop_mode=clone:stop=%d' % max(0, want))          # hold the end state as long as the slot needs, then cut to length
-        seg = os.path.join(tmp, 'seg_%02d.mp4' % i)
-        if m.get('files'):
-            pat = os.path.join(m['dir'], re.sub(r'\d+', lambda mm: '%%0%dd' % len(mm.group()), m['files'][0], count=1))
-            cmd = ['ffmpeg', '-nostdin', '-v', 'error', '-y', '-framerate', '%g' % fps, '-start_number', str(r['from']), '-i', pat, '-frames:v', str(count)]
-            cmd = cmd[:-2] + ['-vf', 'select=lt(n\\,%d),' % count + ','.join(filt), '-frames:v', str(want)]
-        else:
-            cmd = ['ffmpeg', '-nostdin', '-v', 'error', '-y', '-i', m['mp4'], '-vf', 'select=between(n\\,%d\\,%d),setpts=N/FRAME_RATE/TB,' % (r['from'] - 1, r['to'] - 1) + ','.join(filt), '-frames:v', str(want)]
-        cmd += ['-c:v', 'libx264', '-crf', '17', '-pix_fmt', 'yuv420p', '-r', str(fps_film), seg]
-        rr = subprocess.run(cmd, capture_output=True, text=True)
+    try:
+        segs = []
+        for i, r in enumerate(rows):
+            m = clip_meta(project, r['clip'], broll)
+            fps = m['fps']
+            count = r['to'] - r['from'] + 1
+            want = int(round(r['length'] * fps_film))
+            filt = []
+            if r['reverse']:
+                filt.append('reverse')
+            filt.append('setpts=PTS/%.6f' % r['speed'])
+            filt.append('fps=%d' % fps_film)
+            filt.append('tpad=stop_mode=clone:stop=%d' % max(0, want))          # hold the end state as long as the slot needs, then cut to length
+            seg = os.path.join(tmp, 'seg_%02d.mp4' % i)
+            if m.get('files'):
+                pat = os.path.join(m['dir'], re.sub(r'\d+', lambda mm: '%%0%dd' % len(mm.group()), m['files'][0], count=1))
+                cmd = ['ffmpeg', '-nostdin', '-v', 'error', '-y', '-framerate', '%g' % fps, '-start_number', str(r['from']), '-i', pat, '-frames:v', str(count)]
+                hd = COL.head('rgb') if m['files'][0].lower().endswith('.png') else COL.head('jpeg')      # the clip's frames: PNG is RGB, JPEG is full-range BT.601
+                cmd = cmd[:-2] + ['-vf', hd + ',select=lt(n\\,%d),' % count + ','.join(filt) + ',' + COL.finish(), '-frames:v', str(want)]
+            else:
+                cmd = ['ffmpeg', '-nostdin', '-v', 'error', '-y', '-i', m['mp4'], '-vf', COL.head('video', src=m['mp4']) + ',select=between(n\\,%d\\,%d),setpts=N/FRAME_RATE/TB,' % (r['from'] - 1, r['to'] - 1)
+                       + ','.join(filt) + ',' + COL.finish(), '-frames:v', str(want)]
+            cmd += ['-c:v', 'libx264', '-crf', '17'] + COL.enc() + ['-r', str(fps_film), seg]
+            rr = subprocess.run(cmd, capture_output=True, text=True)
+            if rr.returncode != 0:
+                raise RuntimeError('%s: ffmpeg failed: %s' % (r['clip'], rr.stderr[-400:]))
+            segs.append(seg)
+        lst = os.path.join(tmp, 'list.txt')
+        open(lst, 'w', encoding='utf-8').write(''.join("file '%s'\n" % s.replace('\\', '/') for s in segs))
+        os.makedirs(os.path.dirname(os.path.abspath(out)) or '.', exist_ok=True)
+        rr = subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', lst, '-c', 'copy', out], capture_output=True, text=True)
         if rr.returncode != 0:
-            raise RuntimeError('%s: ffmpeg failed: %s' % (r['clip'], rr.stderr[-400:]))
-        segs.append(seg)
-    lst = os.path.join(tmp, 'list.txt')
-    open(lst, 'w', encoding='utf-8').write(''.join("file '%s'\n" % s.replace('\\', '/') for s in segs))
-    os.makedirs(os.path.dirname(os.path.abspath(out)) or '.', exist_ok=True)
-    rr = subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', lst, '-c', 'copy', out], capture_output=True, text=True)
-    if rr.returncode != 0:
-        raise RuntimeError('concat failed: %s' % rr.stderr[-400:])
-    return out
+            raise RuntimeError('concat failed: %s' % rr.stderr[-400:])
+        return out
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def _frames_of(path):
@@ -387,7 +397,18 @@ def selftest():
     t(parse(txt)[0]['from'] == 31 and parse(txt)[1]['pad'] == 10, 'format → parse keeps the resolved columns (%d chars)' % len(txt))
     # ffmpeg preview: 60 frames; the reversed short clip opens on its LAST source frame (brightest) and holds it from frame 50 on
     out = os.path.join(d, 'out', 'preview.mp4')
-    render(rows, d, out)
+    work, real_mkdtemp = [], tempfile.mkdtemp               # every folder render() makes, to see that none of them is left
+    tempfile.mkdtemp = lambda *a, **k: work.append(real_mkdtemp(*a, **k)) or work[-1]
+    try:
+        render(rows, d, out)
+        try:
+            render([dict(rows[0], clip='absent')], d, os.path.join(d, 'out', 'absent.mp4')); stopped = False
+        except Exception:
+            stopped = True
+    finally:
+        tempfile.mkdtemp = real_mkdtemp
+    t(len(work) == 2 and stopped and os.path.exists(out) and not any(os.path.exists(w) for w in work),
+      'render: its work folder is removed when the preview is written and when a row cannot be rendered (%d made, %d left)' % (len(work), sum(os.path.exists(w) for w in work)))
     n = _frames_of(out)
     raw = subprocess.run(['ffmpeg', '-nostdin', '-v', 'error', '-i', out, '-vf', 'crop=160:40:0:40,format=gray', '-f', 'rawvideo', '-'], capture_output=True).stdout
     fr = np.frombuffer(raw[:n * 160 * 40], dtype=np.uint8).reshape(n, 40, 160)

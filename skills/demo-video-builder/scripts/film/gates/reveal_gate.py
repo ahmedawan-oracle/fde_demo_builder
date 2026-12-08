@@ -32,6 +32,7 @@ qa.json keys: reveal_join_max 1.0, reveal_still_max 3.0, "reveals" (ledger path,
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -276,9 +277,10 @@ def _ui_still(w=1280, h=720, seed=5):
 
 
 def _film(path, still, end_frame, dive=True, slip=0, dark=False, n=45, fps=30, dy=0):
-    """Frames < end_frame: plate (still scaled .62 -> 1) over navy; frames >= end_frame: the lane (still full, optionally slipped)."""
+    """Frames < end_frame: plate (still scaled .62 -> 1) over navy; frames >= end_frame: the lane (still full, optionally slipped).
+    The frames are written to a folder beside the film, so the selftest's one scratch folder holds them too."""
     from PIL import Image
-    d = tempfile.mkdtemp(prefix='revfilm_')
+    d = tempfile.mkdtemp(prefix='revfilm_', dir=os.path.dirname(os.path.abspath(path)))
     W, H = 1280, 720
     for i in range(n):
         if i < end_frame:
@@ -343,7 +345,14 @@ def _selftest():
     check('reveals.json ledger planned through reveals.js', all(o for o, _ in R.values()) and '--plan' in R['reveal handover'][1], R['reveal handover'][1])
     a, b = pair_frames(good, 30)
     check('pair_frames: dive tail vs lane < 1.0, lane vs plate mid-dive > 5', mean_abs(a, b) < 1.0 and mean_abs(pair_frames(good, 15)[0], b) > 5, '%.2f' % mean_abs(a, b))
-    print('\n%s  (%.1f s)  %s' % ('SELFTEST PASS' if ok else 'SELFTEST FAIL', time.time() - T0, tmp))
+    if ok:                                                # the scratch folder (films and their frames) goes after a clean run; a failed row keeps it and prints where it is
+        for _ in range(3):                                # tried again when another program still holds one of its files
+            shutil.rmtree(tmp, ignore_errors=True)
+            if not os.path.exists(tmp):
+                break
+            time.sleep(0.3)
+        check('the scratch folder is removed after a clean run', not os.path.exists(tmp))
+    print('\n%s  (%.1f s)  %s' % ('SELFTEST PASS' if ok else 'SELFTEST FAIL', time.time() - T0, 'scratch folder removed' if ok else 'the scratch folder is kept: ' + tmp))
     return 0 if ok else 1
 
 

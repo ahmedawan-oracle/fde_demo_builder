@@ -162,8 +162,9 @@ def load(ctx, force=False, timeout=180):
 
 
 def _selftest():
-    """A tiny scene that publishes receipts through window.__receipts: probe it, then hit the cache (needs puppeteer)."""
-    import tempfile, time
+    """A tiny scene that publishes receipts through window.__receipts: probe it, then hit the cache (needs puppeteer).
+    The scratch folder is removed after a clean run; a failed row keeps it and prints where it is."""
+    import shutil, tempfile, time
     tmp = tempfile.mkdtemp(prefix='receipts_')
     os.makedirs(os.path.join(tmp, 'scenes'))
     scene = os.path.join(tmp, 'scenes', 'film.html')
@@ -188,7 +189,14 @@ def _selftest():
     R2, note2 = load(ctx2)
     check('second load reads out/scene_receipts.json (cached)', R2 == R and 'cached' in note2, note2)
     check('ctx cache: same object on repeat', load(ctx2)[0] is R2)
-    print('\n%s  %s' % ('SELFTEST PASS' if ok else 'SELFTEST FAIL', tmp))
+    if ok:
+        for _ in range(3):                                # tried again when another program still holds one of its files
+            shutil.rmtree(tmp, ignore_errors=True)
+            if not os.path.exists(tmp):
+                break
+            time.sleep(0.3)
+        check('the scratch folder is removed after a clean run', not os.path.exists(tmp))
+    print('\n%s  %s' % ('SELFTEST PASS' if ok else 'SELFTEST FAIL', 'scratch folder removed' if ok else 'the scratch folder is kept: ' + tmp))
     return 0 if ok else 1
 
 

@@ -14,7 +14,7 @@ software GL path at 1920x1080.
 <div id="gl3d" style="position:absolute;inset:0;z-index:6"></div>
 <script>
 const ready = T3D.load('../node_modules/three/build/three.module.js');   // three is ESM-only: the lib imports it
-let title; ready.then(() => { title = T3D.shardTitle($('#gl3d'), { text: 'ONE SURFACE\nEVERY ANSWER', seed: 7, total: F.openEnd }); });
+let title; ready.then(() => { title = T3D.shardTitle($('#gl3d'), { text: 'THE MONDAY\nQUESTION', seed: 7, total: F.openEnd, push: 0 }); });   // push: 0 = the assembled title holds still
 function frame(t) { /* … */ if (title) title.at(t, 0, F.openEnd); /* draws local time inside the window, hides outside */ }
 window.__seek = t => ready.then(() => { /* reset, frame(t) … */ });    // the renderer awaits the promise
 </script>
@@ -43,11 +43,16 @@ Choreography per pane, a pure function of local time:
   sine.inOut for the whole flight and lands with a 16-unit forward click in the last 26 %; alpha ramps in
   over the first 12 %. Panes emerge from fog (`fogNear` 180 … `fogFar` 1250 beyond the camera) at their own
   start depth (`depth` [900, 1700]) and scatter ([260, 600] px).
-- **hold** (`hold` 1.6 s, or `total` so the hold absorbs the slack, min 0.3): the sanctioned slow push
-  1.2 %/s plus the light sweep.
+- **hold** (`hold` 1.6 s, or `total` so the hold absorbs the slack, min 0.3): a slow push of 1.2 %/s
+  (`push: 0.012`, carried on through the exit) plus the light sweep. `push: 0` holds the assembled title still.
+  That is what the v5.3 motion rules ask of an element that has arrived (`motion-doctrine.md` Part 5): use it on
+  a new film, and let the sweep be the one thing that moves across the hold.
 - **out** (`flyOut` 2.4 s): power3.in past the lens (camera + 700), outward drift 120–260 px power2.in, a
-  second tumble, faded over v 0.5–0.85 so nothing covers the glass. The fly-out is a push (z+1): write the
-  following cut as a `zoom-through` with exit selector `#gl3d`.
+  second tumble, faded over v 0.5–0.85 so nothing covers the glass. The fly-out is a push (z+1): when a card
+  follows, write the cut as a `zoom-through` with exit selector `#gl3d`. When a product screen follows on a locked
+  film, no row may scale the footage layer and the lint refuses that `zoom-through`: the join is the ledger's
+  dissolve with the title's layer as the card that leaves (`"type": "dissolve", "exit": {"selector": "#gl3d"}`,
+  `joins-and-page-fades.md`). The lint accepts that row; the pairing has not been rendered yet.
 
 Timings: `inEnd = flyIn + stagger`, `outStart = inEnd + hold`, `total = outStart + flyOut` (defaults 2.57 /
 4.17 / 6.57 s). Colours: `glass` #204A56, `rim` #E8C874, `ink` #ECDEC3, `bg`/`fog` #082A34, `glow` #81A9AB
@@ -70,7 +75,9 @@ first to the last card over `dolly` {t0, t1, from, to, ease} (default the whole 
 framed at the end). Cards dissolve as they approach the lens (760 → 220 units); a soft shadow plate sits two
 units behind each. Text cards are rasterised plates (label / serif title / body, `tone` navy or cream).
 **Footage cards (`src`) are sacred**: billboarded (never tilted), no fog, no tint, no rounding — only scaled
-and translated.
+and translated. A footage card is still a recorded screen shown smaller than it was recorded and in motion, and
+no camera policy row reads the stack. On a locked film keep the stack for text cards and show the product on the
+footage lane, whole and still (`product-camera.md`).
 
 ## Performance and anti-aliasing (software GL, ms per frame above the ~100 ms DOM-screenshot baseline)
 
@@ -98,5 +105,13 @@ renderer, info(), dispose() }` for all three devices (plus `panes[]`, `pieces`, 
 - Lint: `title3d.js` is clean; `three.module.js`, `three.core.js`, `d3-delaunay.min.js` under
   `node_modules` are known libraries; the dynamic `import()` of a relative `node_modules/three` path is
   allowed, remote imports are not.
+- Register (v5.3): `look register` counts the three titles as GL accents. They fail in the `boardroom` register
+  and pass in `product` and `showreel`; a `T3D` call whose arguments name the footage lane is an effect over
+  footage and fails in `product` too (`motion-register.md`).
+- A still of a scene that imports three: `node shot.js <scene.html> <t> <out.png>` (`scripts/shot.js`) starts
+  Chrome with `--allow-file-access-from-files` and waits for a seek that returns a promise, as the scene above
+  does, so the module import from a `file:` page works. `python tools/studio.py --tap <t>` takes the same instant
+  through the frame renderer at 1920x1080. The `shot.js` route is new in 5.3 and has not been tried in a browser
+  yet.
 - Test: render twice (`render_frames.js`, software GL default), `ffmpeg -f framemd5` both, diff — identical
   or it does not ship.

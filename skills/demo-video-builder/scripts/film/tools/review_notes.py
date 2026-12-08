@@ -2,7 +2,7 @@
 """review_notes.py — the reviewer proposes, you choose: a ledger of whole-cut notes mapped to the edit.
 
     python tools/review_notes.py add     --t 12.4 --note "the push lands after the word" [--by name] [--kind rhythm|cut|grade|loop|other]
-    python tools/review_notes.py import  notes.txt            one note per line: "12.4 text" | "0:12.4 text" | "t=12.4 text" | "[12.4] text"
+    python tools/review_notes.py import  notes.txt            one note per line: "12.4 text" | "0:12.4 text" | "t=12.4 text" | "[12.4] text" | "12.4 s text"
     python tools/review_notes.py decide  N --accept | --reject --why "…"
     python tools/review_notes.py list | table                 table = the markdown block DELIVERY.md carries
     python tools/review_notes.py --selftest
@@ -26,7 +26,9 @@ if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
 KINDS = ('rhythm', 'cut', 'grade', 'loop', 'other')
-LINE = re.compile(r'^\s*(?:\[|t=|@)?\s*(?:(\d+):)?(\d+(?:\.\d+)?)\s*(?:s|\])?\s*[-–—:]?\s*(.+?)\s*$')
+# The unit "s" after the time is read only as a word of its own ("12.4 s the send", "12.4s late", "[12.4s] note"). An s
+# that runs into a letter or a digit is the first letter of the note ("12.4 scroll stops early"), in any script.
+LINE = re.compile(r'^\s*(?:\[|t=|@)?\s*(?:(\d+):)?(\d+(?:\.\d+)?)(?:\s*s(?!\w))?\s*\]?\s*[-–—:]?\s*(.+?)\s*$')
 
 
 def _load(p, default):
@@ -74,7 +76,8 @@ def nearest(t, bounds):
 
 
 def parse_line(line):
-    """'12.4 text' | '0:12.4 text' | 't=12.4 text' | '[12.4] text' → (t, text) or None."""
+    """'12.4 text' | '0:12.4 text' | 't=12.4 text' | '[12.4] text' | '12.4 s text' | '[12.4s] text' → (t, text) or None.
+    A note keeps its first letter when it starts with s ('0:41 start the marker earlier')."""
     m = LINE.match(line)
     if not m or not m.group(3):
         return None
@@ -161,6 +164,11 @@ def selftest():
     c = N.add(35.0, 'loop: the last frame does not match the first', kind='loop')
     t(a['shot']['label'] == 'seam title→nb' and abs(a['shot']['delta'] - 0.7) < 1e-6 and b['shot']['label'] == 'q end' and c['shot']['label'] == 'tail', 'notes snap to the nearest boundary with the distance moved')
     t(parse_line('0:12.4 cut early') == (12.4, 'cut early') and parse_line('t=3.5 - grade jumps') == (3.5, 'grade jumps') and parse_line('[27] late') == (27.0, 'late') and parse_line('no time here') is None, 'import line forms')
+    t(parse_line('12.4 s the send feels late') == (12.4, 'the send feels late') and parse_line('12.4s late') == (12.4, 'late') and parse_line('[12.4s] note') == (12.4, 'note')
+      and parse_line('[12.4 s] note') == (12.4, 'note') and parse_line('t=12.4s: the push') == (12.4, 'the push'), 'a time written with its unit: the s is read as the unit when it is a word of its own')
+    t(parse_line('12.4 scroll stops early') == (12.4, 'scroll stops early') and parse_line('12.4 send feels late') == (12.4, 'send feels late')
+      and parse_line('0:41 start the marker earlier') == (41.0, 'start the marker earlier') and parse_line('12.4 s3 looks cropped') == (12.4, 's3 looks cropped')
+      and parse_line('12.4 séquence trop longue') == (12.4, 'séquence trop longue'), 'a note that starts with the letter s keeps it, in any script')
     N.decide(1, True, 'moved the exit 0.3 s later'); N.decide(2, False, 'the comma before the send is deliberate (SEAM.comma)')
     p = N.save()
     N2 = Notes(d)
@@ -174,6 +182,16 @@ def selftest():
     json.dump({'total': 35.4, 'cuts': [7.4, 13.0, 21.8, 31.3]}, open(os.path.join(d, 'out', 'timeline.json'), 'w'))
     N3 = Notes(d); N3.remap()
     t(N3.doc['notes'][0]['shot']['label'] == 'cut 2' and abs(N3.doc['notes'][0]['shot']['t'] - 13.0) < 1e-6, 'remap after a VO regen moves the notes with the edit')
+    # import: a notes file that an editor saved with a byte order mark; its first line is a note like the others
+    import contextlib, io
+    marked, kept = os.path.join(d, 'notes_marked.txt'), os.path.join(d, 'out', 'review', 'imported.json')
+    with open(marked, 'wb') as fh:
+        fh.write(b'\xef\xbb\xbf' + '12.4 the push lands after the word\r\n0:27 the send feels late\r\n'.encode('utf-8'))
+    with contextlib.redirect_stdout(io.StringIO()) as said:
+        rc = main(['import', marked, '--project', d, '--notes', kept])
+    got = [(x['t'], x['note']) for x in (_load(kept, {}) or {}).get('notes', [])]
+    t(rc == 0 and 'imported 2 notes' in said.getvalue() and got == [(12.4, 'the push lands after the word'), (27.0, 'the send feels late')],
+      'import: a notes file saved with a byte order mark keeps its first note (%d of 2 read)' % len(got))
     shutil.rmtree(d, ignore_errors=True)
     print('review_notes selftest %s' % ('PASS' if ok else 'FAIL'))
     return 0 if ok else 1
@@ -205,7 +223,7 @@ def main(argv=None):
         if not a.arg or not os.path.exists(a.arg):
             print('import needs a notes file', file=sys.stderr); return 2
         k = 0
-        for line in open(a.arg, encoding='utf-8'):
+        for line in open(a.arg, encoding='utf-8-sig'):          # a byte order mark an editor wrote must not cost the first note
             p = parse_line(line)
             if p:
                 N.add(p[0], p[1], a.by, a.kind); k += 1

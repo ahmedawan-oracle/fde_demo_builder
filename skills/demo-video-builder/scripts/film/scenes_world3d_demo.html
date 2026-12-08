@@ -1,0 +1,181 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>world3d demo: a harbour at dawn on a 12 s clock (fictional Acme Freight)</title>
+<!--
+  scenes_world3d_demo.html: a stand-alone example of lib/world3d.js (WORLD3D) and lib/filmback.js (FILMBACK).
+  One place, built once (a quay, a moored ship, four gantry cranes, a container yard, lamps, water), and three shots.
+  Each shot uses one part of the lens:
+    0.0 ... 4.4   A  wide, low over the water, the sun behind the ship's bow and the cranes: they are silhouettes;
+                     the quay lamps throw pools on the asphalt and streaks on the water. Bloom, glare, grain.
+    4.4 ... 8.4   B  travelling with a straddle carrier at 11 m/s. Twelve sub-frames inside a 1/32 s shutter: the
+                     carrier is sharp, the marker lights between it and the camera are trails. A label is pinned to
+                     the container (W.project).
+    8.4 ... 12.0  C  close on a mooring bollard in the sun's glare on the wet asphalt, camera above it looking down the
+                     quay. Depth of field by rows: the bollard is sharp, everything past 90 m is blurred, and the
+                     carrier passes as a blurred shape. The nearest lamp is the practical key light (W.key).
+  No timing file: in a real film every time below is a wt(phase, word) from lib/timeline.js.
+  Scene contract as film.example.html (?render, __seek / __step / __total, body.pre). three comes from the project's
+  node_modules (npm i three), never a CDN: copy this file next to a project's lib/ folder (scenes/), or pass
+  ?three=<relative path to three.module.js>. Render it with ONE worker.
+  Look-dev: ?sheet (or ?sheet=0.6,3.8,5.2) draws several film times in one still, with the meter and both audits.
+  Everything here is fictional (Acme Freight, its quay, its carrier). The simple models are kept far, dark or blurred
+  on purpose: see references/real-footage-and-3d.md.
+-->
+<style>
+@font-face{font-family:'Arial';src:local('Arial')}
+@font-face{font-family:'Consolas';src:local('Consolas')}
+html,body{margin:0;background:#05080a;overflow:hidden;width:1280px;height:720px;font-family:Arial,sans-serif;-webkit-font-smoothing:antialiased}
+body.pre #stage{visibility:hidden}
+#stage{position:absolute;inset:0;overflow:hidden;background:#05080a}
+#w3d{position:absolute;left:0;top:0;width:1280px;height:720px}
+#lead{position:absolute;left:0;top:0;width:1280px;height:720px;overflow:visible;pointer-events:none}
+.plate{position:absolute;left:0;top:0;padding:10px 17px 11px 19px;background:rgba(12,26,40,.93);border-left:3px solid #E8C874;color:#fff;opacity:0;white-space:nowrap}
+.plate i{display:block;font:600 16px/16px Arial;font-style:normal;letter-spacing:.12em;text-transform:uppercase;color:#E8C874}
+.plate b{display:block;font:600 20px/24px Arial;margin-top:4px}
+.plate.r{border-left:0;border-right:3px solid #E8C874;padding:10px 19px 11px 17px;text-align:right}
+#err{position:absolute;left:24px;top:24px;max-width:1180px;padding:12px 14px;font:600 15px/1.4 Consolas,monospace;color:#ffb4a8;background:rgba(0,0,0,.88);white-space:pre-wrap;display:none}
+</style></head><body><div id="stage">
+<div id="w3d"></div>
+<svg id="lead" viewBox="0 0 1280 720"><line id="leadLine" stroke="#E8C874" stroke-width="1.6" stroke-linecap="round"></line><circle id="leadDot" r="3.4" fill="#E8C874"></circle></svg>
+<div class="plate" id="place"><i>Acme Freight</i><b>North quay, 05:42</b></div>
+<div class="plate r" id="tag"><i>Carrier 12</i><b>One container, ship to stack</b></div>
+<div id="err"></div>
+</div>
+<script src="lib/world3d.js"></script><script src="lib/filmback.js"></script>
+<script>
+const RENDER = /[?&]render/.test(location.search), Q = new URLSearchParams(location.search), END = 12, T_B = 4.4, T_C = 8.4;
+if (RENDER) document.body.classList.add('pre');
+const SHEET = Q.has('sheet') ? (Q.get('sheet') || '0.6,3.8,5.2,7.6,9.2,11.4').split(',').map(parseFloat) : null;
+const $ = s => document.querySelector(s), R = (t, a, b) => Math.max(0, Math.min(1, (t - a) / (b - a))), IO = u => u * u * (3 - 2 * u), L = (a, b, u) => a + (b - a) * u;
+const op = (e, v) => { e.style.opacity = Math.max(0, Math.min(1, v)).toFixed(3); };
+const N = { place: $('#place'), tag: $('#tag'), line: $('#leadLine'), dot: $('#leadDot'), err: $('#err') };
+let W = null, FB = null, S = null;
+
+/* ---------- the place: built once. Metres; x runs east along the quay, toward the dawn; the water is at z < 0. ---------- */
+function build() {
+  /* the dawn look with two changes: the sun 3 degrees south of east (behind the ship from the water, down the quay from the
+     bollard), and the sky a little darker (gain 0.85), because shot A looks straight into it through a long lens */
+  W = WORLD3D.create($('#w3d'), { look: Object.assign({}, WORLD3D.LOOKS.dawn, { sunAz: 3, skyGain: 0.85 }) });
+  const T = W.T, M4 = WORLD3D.M4, LAMP = WORLD3D.LAMP, box = W.box, cyl = W.cyl, r = WORLD3D.rng(7), lamps = W.points(), pools = W.pools(), far = W.points({ name: 'far lights' });
+  const steel = W.mat('standard', { color: 0x30383c, roughness: 0.6, metalness: 0.4 });
+  /* the quay apron (wet asphalt), the yard behind it, the quay wall, painted lines */
+  W.slab(-600, 0, 2000, 80, 0, W.mat('standard', { color: 0x9aa2a8, roughness: 0.56, map: W.noiseTex({ size: 1024, base: [150, 152, 154], amp: 62, seed: 11, speck: 0.09, repeat: [740, 30] }) }));
+  W.slab(-3000, 80, 6000, 5000, -0.2, W.mat('lambert', { color: 0x3a4a44, map: W.noiseTex({ base: [118, 132, 124], amp: 60, seed: 5, speck: 0.04, repeat: [2600, 1400] }) }));
+  W.solid([{ g: box(2600, 3.4, 1.4), m: M4(700, -1.75, 0.7), c: 0x2a3136 }], { roughness: 0.8 });           // its top sits 5 cm under the asphalt: two surfaces at one height flicker
+  W.paint([[-600, 0.5, 2000, 0.85]], 0x8a7426);
+  { const dashes = []; for (let x = -600; x < 2000; x += 12) dashes.push([x, 13.85, x + 6, 14.15], [x, 51.85, x + 6, 52.15]); W.paint(dashes, 0xa9aaa4); }
+  /* quay lamps: a pole, a light point, a pool on the asphalt; the eight nearest the opening camera streak on the water */
+  const QL = []; for (let x = -560; x <= 1960; x += 45) QL.push(x);
+  QL.forEach(x => { lamps.add(x, 12, 1.0, LAMP.white, 3.4); pools.add(x, 7, 15); });
+  W.instanced(cyl(0.11, 0.16, 12, 8), steel, QL.map(x => M4(x, 6, 1.6)));
+  W.water({ x0: -6000, z0: -8000, x1: 8000, z1: 0, y: -2.6, lamps: QL.filter(x => x > 0 && x < 360).map(x => [x, 12, 1.0, LAMP.white]) });
+  /* a row of marker posts with amber lights, and a line of road studs: what streaks in the travelling shot */
+  { const PO = []; for (let x = 420; x <= 1100; x += 4) { PO.push(M4(x, 0.5, 50)); lamps.add(x, 1.06, 50, LAMP.amber, 0.3); lamps.add(x + 2, 0.06, 53.6, LAMP.white, 0.06); }
+    W.instanced(cyl(0.06, 0.06, 1, 10), steel, PO).name = 'marker posts'; }
+  /* the ship: a lofted hull with its bow to the west, a house with lit windows aft, cargo on deck */
+  const SX = 262, SY = -2.6, SZ = -22;
+  const rings = [0, 0.012, 0.035, 0.075, 0.13, 0.2, 0.5, 0.8, 0.93, 0.985, 1].map(s => { const f = s < 0.2 ? Math.pow(s / 0.2, 0.55) : s > 0.93 ? 1 - 0.28 * (s - 0.93) / 0.07 : 1, b = Math.max(0.06, 17 * f), rake = 13 * Math.pow(1 - Math.min(1, s / 0.2), 2), x = s * 250;
+    return [[x - rake, 11, -b], [x - rake * 0.45, 5, -b * 0.97], [x, -4.5, -b * 0.9], [x, -9, -b * 0.45], [x, -9, b * 0.45], [x, -4.5, b * 0.9], [x - rake * 0.45, 5, b * 0.97], [x - rake, 11, b], [x - rake, 11.3, 0]]; });
+  const hull = W.add(new T.Mesh(WORLD3D.loft(rings), W.mat('standard', { color: 0x1b2429, roughness: 0.5, metalness: 0.35, side: T.DoubleSide })), 'hull'); hull.position.set(SX, SY, SZ);
+  const house = W.add(new T.Mesh(box(16, 20, 30), W.mat('standard', { color: 0x9aa4a8, roughness: 0.7, emissive: 0xffffff, emissiveMap: W.windowTex({ cols: 36, rows: 6, lit: 0.5 }), emissiveIntensity: 0.9 })), 'house'); house.position.set(SX + 212, SY + 21, SZ);
+  W.solid([{ g: box(7, 9, 9), m: M4(SX + 226, SY + 25, SZ), c: 0x1f2a30 }, { g: box(5, 2.6, 36), m: M4(SX + 206, SY + 29, SZ), c: 0x9aa4a8 }, { g: cyl(0.25, 0.35, 14, 8), m: M4(SX + 210, SY + 38, SZ), c: 0x8a949b },
+    { g: box(0.8, 19, 24), m: M4(SX + 250.2, SY + 1, SZ), c: 0x1b2429 }, { g: cyl(0.2, 0.3, 12, 8), m: M4(SX + 8, SY + 17, SZ), c: 0x8a949b }]);
+  lamps.add(SX + 210, SY + 45.2, SZ, LAMP.white, 2.6).add(SX + 8, SY + 23.2, SZ, LAMP.white, 2.2).add(SX + 208, SY + 30.6, SZ + 18, LAMP.red, 2).add(SX + 208, SY + 30.6, SZ - 18, LAMP.green, 2);
+  [-9, 0, 9].forEach(z => lamps.add(SX + 203.4, SY + 27, SZ + z, LAMP.flood, 3.2));
+  /* containers: one instanced box with a corrugated map, seeded colours and stack heights; on deck and in the yard */
+  const PAL = [0x7a2f2a, 0x2c4a63, 0x2f5a4a, 0x7f868b, 0x94672b, 0x3a4047, 0x8f3b2c, 0x244e5c], BOXES = [];
+  const stack = (x, y, z, n) => { for (let k = 0; k < n; k++) BOXES.push([M4(x, y + 1.3 + k * 2.62, z), PAL[Math.floor(r() * PAL.length)]]); };
+  for (let i = 0; i < 13; i++) for (let j = 0; j < 11; j++) stack(SX + 34 + i * 12.8, SY + 11, SZ - 13 + j * 2.6, 2 + Math.floor(r() * 3.4));
+  for (let bx = 0; bx < 6; bx++) for (let bz = 0; bz < 7; bz++) for (let i = 0; i < 20; i++) for (let j = 0; j < 6; j++) stack(-260 + bx * 300 + i * 12.8, -0.2, 104 + bz * 46 + j * 2.9, Math.floor(r() * r() * 6.6));
+  W.instanced(box(12.19, 2.59, 2.44), W.mat('standard', { color: 0xffffff, roughness: 0.72, metalness: 0.15, map: W.stripeTex({ n: 40 }) }), BOXES).name = 'containers';
+  /* four ship-to-shore cranes: one merged geometry, drawn four times; red lights on top, floodlights under the boom */
+  const C1 = 0x3d4b52, C2 = 0x59656b, CP = [];
+  const bar = (x, a, b, th) => ({ g: box(th, Math.hypot(b[0] - a[0], b[1] - a[1]), th), m: M4(x, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2, Math.atan2(b[1] - a[1], b[0] - a[0]), 0, 0), c: C1 });   // a beam from [y, z] to [y, z]
+  [-11, 11].forEach(x => { [3, 33].forEach(z => CP.push({ g: box(2.2, 46, 2.2), m: M4(x, 23, z), c: C1 })); CP.push({ g: box(2.4, 3, 32.2), m: M4(x, 46, 18), c: C1 }, bar(x, [8, 3], [44, 33], 0.9)); });
+  [3, 33].forEach(z => CP.push({ g: box(24.2, 2.4, 2.2), m: M4(0, 7, z), c: C1 }));
+  [-4.5, 4.5].forEach(x => CP.push({ g: box(1.6, 3.2, 112), m: M4(x, 49.5, 3), c: C1 }, bar(x, [51, 2], [74.6, 8.2], 1.2), bar(x, [51, 30], [74.6, 8.2], 1.2), bar(x, [74.6, 8.2], [51.4, -51], 0.5), bar(x, [74.6, 8.2], [51.4, 57], 0.5)));
+  [-50, -36, -22, -8, 6, 20, 34, 48].forEach(z => CP.push({ g: box(10.6, 1.1, 1.1), m: M4(0, 49.5, z), c: C1 }));
+  CP.push({ g: box(10.6, 1.4, 1.4), m: M4(0, 74.6, 8.2), c: C1 }, { g: box(10, 7, 16), m: M4(0, 54.6, 40), c: C2 }, { g: box(4.4, 3, 5), m: M4(0, 46.3, -16), c: C2 });
+  const CRANES = [322, 386, 450, 514];
+  W.instanced(WORLD3D.merged(CP), W.mat('standard', { vertexColors: true, roughness: 0.6, metalness: 0.3 }), CRANES.map(x => M4(x, 0, 0))).name = 'cranes';
+  CRANES.forEach(x => { lamps.add(x, 76.4, 8.2, LAMP.red, 2.4).add(x, 53, -52, LAMP.red, 2.2); [-34, -16, 2, 20].forEach(z => lamps.add(x, 47.2, z, LAMP.flood, 4.2)); pools.add(x, 18, 30, LAMP.flood); });
+  /* the lift under the second crane: a spreader and one container on four ropes (posed by t) */
+  const lift = W.solid([{ g: box(12.4, 0.6, 2.7), m: M4(0, 1.75, 0), c: 0x8a949b }, { g: box(12.19, 2.59, 2.44), m: M4(0, 0, 0), c: 0x8f3b2c }], { roughness: 0.7 }); lift.name = 'lift';
+  const ropes = W.solid([-5.5, 5.5].flatMap(x => [-1, 1].map(z => ({ g: box(0.12, 1, 0.12), m: M4(x, -0.5, z), c: 0x15191c })))); ropes.name = 'ropes';
+  /* yard masts, the far shore with a town's lights, a breakwater with its beacon, a ship at anchor */
+  const MASTS = []; for (let bx = 0; bx < 6; bx++) [1, 4].forEach(bz => MASTS.push([-280 + bx * 300, 92 + bz * 46]));
+  W.instanced(cyl(0.35, 0.6, 32, 8), steel, MASTS.map(m => M4(m[0], 16, m[1])));
+  MASTS.forEach(m => { [-1.2, 1.2].forEach(dx => [-1.2, 1.2].forEach(dz => lamps.add(m[0] + dx, 32.6, m[1] + dz, LAMP.sodium, 4.6))); pools.add(m[0], m[1], 60, LAMP.sodium, -0.12); });
+  W.solid([{ g: box(6000, 14, 500), m: M4(4000, 4, -2700, 0, -0.419, 0), c: 0x0b1114 }, { g: box(40, 5, 1300), m: M4(2900, -0.1, -760), c: 0x0d1417 }, { g: box(190, 13, 30), m: M4(2300, 3.9, -520, 0, -0.3, 0), c: 0x10171b },
+    { g: box(22, 18, 24), m: M4(2380, 14, -545, 0, -0.3, 0), c: 0x161e22 }], { roughness: 0.9 });
+  for (let i = 0; i < 60; i++) { const u = r(); far.add(1300 + 5400 * u + (r() - 0.5) * 240, 8 + r() * 16, -3900 + 2400 * u + (r() - 0.5) * 240, r() < 0.7 ? LAMP.sodium : LAMP.white, 2.2); }
+  far.add(2900, 7, -1420, LAMP.green, 2.4).add(2900, 7, -100, LAMP.red, 2.4).add(2386, 26, -545, LAMP.white, 2.2).add(2230, 10, -500, LAMP.red, 1.8);
+  lamps.build(); far.build(); pools.build();
+  /* the straddle carrier with its container: a simple model, so it is shown backlit and never close */
+  const CY = 0x86692a, carrier = W.solid([].concat(
+    [-4.6, 4.6].flatMap(x => [-2.25, 2.25].map(z => ({ g: box(0.7, 10.6, 0.7), m: M4(x, 6.1, z), c: CY }))), [-2.25, 2.25].map(z => ({ g: box(10.4, 0.8, 0.8), m: M4(0, 11.6, z), c: CY })),
+    [-4.6, 4.6].map(x => ({ g: box(0.8, 0.8, 5.3), m: M4(x, 11.6, 0), c: CY })), [-2.25, 2.25].map(z => ({ g: box(9.4, 0.5, 0.5), m: M4(0, 1.4, z), c: CY })),
+    [{ g: box(2.2, 2.3, 2.1), m: M4(5.2, 10.6, -1.5), c: 0x1b2328 }, { g: box(3, 1.4, 4), m: M4(-3.2, 12.6, 0), c: 0x2a3136 }, { g: box(12.4, 0.5, 2.6), m: M4(0, 4.35, 0), c: 0x8a949b }, { g: box(12.19, 2.59, 2.44), m: M4(0, 2.8, 0), c: 0x2c4a63 }],
+    [-4.6, 4.6].flatMap(x => [-2.25, 2.25].flatMap(z => [-0.75, 0.75].map(dx => ({ g: cyl(0.75, 0.75, 0.5, 14), m: M4(x + dx, 0.75, z, Math.PI / 2, 0, 0), c: 0x0c0d0e }))))), { roughness: 0.55, metalness: 0.25 }); carrier.name = 'carrier';
+  const beacon = W.glow(0xffa020, 4.2, [5.2, 12.4, -1.5]); carrier.add(beacon);
+  [[-5.4, 3.2, 2.25], [-5.4, 3.2, -2.25]].forEach(p => carrier.add(W.glow(0xff3020, 1.8, p)));
+  [[-4.6, 12.3, 2.25], [4.6, 12.3, 2.25]].forEach(p => carrier.add(W.glow(0xfff2d8, 2.6, p)));
+  const beam = W.pools({ opacity: 0.3, name: 'headlight beam' }).add(0, 0, 0.5, LAMP.cool).build();
+  /* the bollard and the breast line to the ship's bow: the one close subject, so it gets a real profile and a rough iron surface */
+  const bollard = W.add(new T.Mesh(new T.LatheGeometry([[0, 0], [0.42, 0], [0.435, 0.03], [0.42, 0.06], [0.31, 0.08], [0.235, 0.12], [0.205, 0.2], [0.2, 0.38], [0.21, 0.47], [0.255, 0.54], [0.32, 0.59], [0.365, 0.65], [0.375, 0.71],
+      [0.355, 0.76], [0.29, 0.795], [0.17, 0.815], [0, 0.82]].map(p => new T.Vector2(p[0], p[1])), 40),
+    W.mat('standard', { color: 0x2a2f33, roughness: 0.5, metalness: 0.6, map: W.noiseTex({ base: [150, 150, 150], amp: 70, seed: 21, speck: 0.1, repeat: [3, 2] }) })), 'bollard'); bollard.position.set(212, 0, 1.15);
+  W.add(new T.Mesh(new T.TubeGeometry(new T.CatmullRomCurve3([[212, 0.45, 1.15], [212.7, 0.32, 0.3], [216, 0.5, -1.5], [226, 3.4, -8], [240, 7.2, -17.5], [248.6, 8.5, -21.5]].map(p => new T.Vector3(p[0], p[1], p[2]))), 90, 0.05, 8),
+    W.mat('standard', { color: 0xb9b29a, roughness: 0.9 })), 'breast line');
+  S = { carrier, beacon, beam, lift, ropes };
+  FB = FILMBACK.create($('#w3d'), { source: W.canvas, render: W.render });
+  /* the wide shot looks into the dawn, so its only quiet sky is the top left corner (luma about 41 of 255 under the plate);
+     further in, the sky and its grain are brighter than a label's ground may be (references/real-footage-and-3d.md, section 6) */
+  N.place.style.transform = 'translate(24px,24px)'; N.tag.style.transform = 'translate(520px,214px) translate(-100%,0)';   // the tag's right edge is at x = 520: the leader starts there
+}
+
+/* ---------- the shots: a pure function of t. k is the shot of the FRAME, so sub-frames never straddle a cut. ---------- */
+const shotOf = t => t < T_B ? 'A' : t < T_C ? 'B' : 'C';
+/* B: the nearest post moves 62 stage px during the shutter. A streak is drawn as `sub` copies, so its ends fade in `sub`
+   steps: at 8 copies (8 px a step) the steps showed as ribs in a still, at 12 (5 px a step) they are below what the eye picks out */
+const LENS = { A: { bloom: 1.1, glare: 1, grain: 0.1 }, B: { sub: 12, shutter: 1 / 32, bloom: 1, glare: 0.8, grain: 0.1 }, C: { sub: 3, shutter: 1 / 50, dof: { blur: 7, far: [350, 285] }, bloom: 1.2, glare: 1, grain: 0.11 } };
+const carrierX = (t, k) => k === 'A' ? 190 + 11 * t : k === 'B' ? 600 + 11 * (t - T_B) : 330 + 10 * (t - T_C);
+function pose(t, w, k) {
+  const cx = carrierX(t, k), ly = L(19, 31, IO(R(t, 0.4, 4.2)));
+  S.carrier.position.set(cx, 0, 40); S.beam.position.set(cx + 18, 0, 40); S.beam.scale.set(28, 1, 12);
+  S.beacon.material.opacity = ((t * 1.6) % 1) < 0.5 ? 1 : 0.06;
+  S.lift.position.set(386, ly, -16); S.ropes.position.set(386, 44.8, -16); S.ropes.scale.y = 44.8 - (ly + 2.05);
+  if (k === 'A') w.shot({ p: [-78, 6.5, -40], l: [430, -2, -8], f: 26 }, { p: [-64, 7.4, -38.5], l: [430, -1.5, -8] }, IO(R(t, 0, T_B)));
+  else if (k === 'B') w.view([cx - 46, 1.3, 52.2], [cx + 4, L(6, 6.5, R(t, T_B, T_C)), 40], 46, 0, 0.3);
+  else { w.shot({ p: [206.2, 1.25, 2.0], l: [220, 0.2, 0.9], f: 34, near: 0.1 }, { p: [206.9, 1.2, 2.0], l: [220, 0.25, 0.9] }, IO(R(t, T_C, END)));
+    w.key({ at: [205, 12, 1.0], power: 110, reach: 40 }); w.lights.sun.intensity = 1.6; }      // the lamp overhead is the key; the sun is turned down for this shot, which looks along its glare on the asphalt
+}
+function shoot(t) { const k = shotOf(t); FB.shoot(t, tt => W.pose(tt, (x, w) => pose(x, w, k)), LENS[k]); return k; }
+/* labels sit on the darkest, emptiest part of each shot: the top left corner of the wide shot, the upper sky of the
+   travelling shot (luma about 10). The tag follows the container through W.project. */
+function labels(t) {
+  op(N.place, Math.min(R(t, 0.7, 1.3), 1 - R(t, 3.6, 4.2)));
+  const a = Math.min(R(t, T_B + 0.6, T_B + 1.1), 1 - R(t, T_C - 0.7, T_C - 0.2)), p = W.project(carrierX(t, 'B'), 4.3, 41.2), on = a > 0.002 && p[2], u = IO(R(t, T_B + 0.6, T_B + 1.3));
+  op(N.tag, a); N.line.style.display = N.dot.style.display = on ? '' : 'none';
+  if (on) { const x0 = 520, y0 = 279; [['x1', x0], ['y1', y0], ['x2', L(x0, p[0], u)], ['y2', L(y0, p[1], u)]].forEach(q => N.line.setAttribute(q[0], q[1].toFixed(1)));   // the plate is 65 px high: 10 + 16 + 4 + 24 + 11
+    N.dot.setAttribute('cx', p[0].toFixed(1)); N.dot.setAttribute('cy', p[1].toFixed(1)); N.line.style.opacity = N.dot.style.opacity = a.toFixed(3); }
+}
+/* look-dev: several film times in one still, the meter, and both audits (the posed values, then the developed pixels) */
+function sheet() {
+  op(N.place, 0); op(N.tag, 0); N.line.style.display = N.dot.style.display = 'none';
+  const st = WORLD3D.audit(W, (x, w) => pose(x, w, shotOf(x)), SHEET), px = FB.audit(SHEET.slice(0, 2), shoot), i = W.info();
+  FB.sheet(SHEET, t => 'shot ' + shoot(t), { notes: [i.renderer, 'drawing buffer ' + i.drawingBuffer.join(' x ') + ', ' + i.samples + ' samples, ' + (i.software ? 'software' : 'hardware') + ' GL',
+    'posed values: ' + (st.ok ? 'the same in every order (' + st.poses + ' poses)' : 'DIFFER at ' + st.leaks.map(l => l.t + ' s ' + l.value).join(', ')),
+    'developed pixels: ' + (px.ok ? 'the same in every order (' + px.shoots + ' shoots)' : 'DIFFER at ' + px.differing.join(', ') + ' s')] });
+}
+function fail(e) { N.err.textContent = String(e && e.message || e); N.err.style.display = 'block'; }
+function draw(t) { try { if (SHEET) sheet(); else { shoot(t); labels(t); } } catch (e) { fail(e); throw e; } }
+
+const ready = WORLD3D.load(Q.get('three') || '../node_modules/three/build/three.module.js').then(build);
+ready.catch(fail);
+window.__total = END;
+window.__seek = t => ready.then(() => { document.body.classList.remove('pre'); draw(t); });
+window.__step = t => ready.then(() => draw(t));
+let t0 = null;
+function loop(now) { if (t0 === null) t0 = now; draw(((now - t0) / 1000) % END); requestAnimationFrame(loop); }
+if (!RENDER) { if (Q.has('t') || SHEET) window.__seek(parseFloat(Q.get('t') || '0')); else ready.then(() => requestAnimationFrame(loop)); }
+</script></body></html>

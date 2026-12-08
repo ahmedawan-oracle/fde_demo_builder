@@ -146,7 +146,8 @@ def apply(proposal, clips_path):
             lst = c['chrome'].setdefault('fix', [])
         else:
             lst = c.setdefault('fix', [])
-        if any(isinstance(f, dict) and f.get('blur') == p['entry']['blur'] for f in lst):
+        # already applied: the same blur for the whole clip. An entry with "frames" (tools/name_scrub.py) covers only those frames.
+        if any(isinstance(f, dict) and f.get('blur') == p['entry']['blur'] and 'frames' not in f for f in lst):
             continue
         lst.append(p['entry']); added += 1
     if added:
@@ -265,6 +266,13 @@ def selftest():
         cp = os.path.join(td, 'clips.json')
         added = apply(P, cp); assert added == len(P['proposal']) and os.path.exists(cp + '.bak'), added
         assert apply(P, cp) == 0, 'second apply must add nothing'
+        # an entry with a frame range (tools/name_scrub.py) covers only those frames: the same five numbers for the whole clip are still added
+        cp2 = os.path.join(td, 'clips_ranged.json')
+        ranged = json.load(open(cp))
+        first = next(f for c in ranged if c['name'] == 'q' for f in c['fix'] if 'blur' in f)
+        first['frames'] = [0, 4]
+        json.dump(ranged, open(cp2, 'w'))
+        assert apply(P, cp2) == 1 and apply(P, cp2) == 0, 'a ranged entry must not stand in for a whole-clip one'
         cj = json.load(open(cp))
         q = [c for c in cj if c['name'] == 'q'][0]; nb = [c for c in cj if c['name'] == 'nb'][0]
         assert any('blur' in f for f in q['fix']) and any('blur' in f for f in nb['chrome']['fix'])

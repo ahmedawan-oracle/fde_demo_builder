@@ -24,10 +24,12 @@ moved 3 ms reads 3.0 ms both times. `qa.json "cue_tol_ms"` widens the limit with
 
 ## What it found first
 
-On the fictional sample, both whooshes read **+4.98 ms** late with a 0.96 peak: the mastering limiter's 5 ms attack is a
+On the fictional sample of 5.1, both whooshes read **+4.98 ms** late with a 0.96 peak: the mastering limiter's 5 ms attack is a
 look-ahead buffer that delays the whole mix — voice included — by 239 samples. Inaudible as sync, but exactly the kind of
 constant that a build never reports. `build_film.py` now trims that latency off the front of the mix, and the gate reads
-≈ 0 ms. A constant offset on every cue points at the chain; one cue off points at its placement.
+≈ 0 ms. A constant offset on every cue points at the chain; one cue off points at its placement. The 5.3 sample has
+one cue, the whoosh on its one cut between cards (its three dissolves give none), and the row reads `1 cues located
+in the master, worst 0.00 ms (limit 1 ms)`.
 
 ## Beat snap for unanchored sounds (`sfx_place.py`)
 
@@ -37,6 +39,16 @@ the bed has a rhythmic grid (`out/beats_<name>.json`, `beats.rhythmic`) it snaps
 within half a period. `"snap": false` on the point opts out, `"snap": true` forces it (any distance). The word guard
 runs after the snap, so a snapped cue that lands within 0.15 s of a loud word is still nudged or dropped — words win,
 the bed moves. The plan records `t_before_snap` and `snapped: true`.
+
+## What this check does not cover
+
+The narration. `cue sync` proves that every sound effect sits on its frame; it does not listen to the voice. Since
+v5.3 the QA row `voice sync` measures the film's narration against its own word times, and `voice heard` holds
+what was said against the script, both with a local speech model. `python audio/sound_sheet.py` lists every effect
+with its time, its peak and its level over the bed, headed "measured, not heard" (`voice-check.md`).
+
+A seam that is a ledger dissolve or a plain cut gets no cue from the seam rule (`audio-fx-and-sfx.md`), so on a
+locked film the joins between product screens have nothing here to check unless a sync point names a sound.
 
 Selftests: `python audio/cues_check.py --selftest` (synthetic bed + tone + three bursts, one 3 ms late; AAC round
 trip) · `python audio/sfx_place.py --selftest` (an unanchored flash snaps to 3.0, `snap: false` stays, a landing never

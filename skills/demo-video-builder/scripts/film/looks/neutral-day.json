@@ -1,0 +1,13 @@
+{
+ "id": "neutral-day",
+ "intent": "Daylight that should look as it was shot: clean whites, a little more separation, nothing tinted.",
+ "adjust": {
+  "contrast": 0.08,
+  "blacks": 0.03,
+  "shoulder": 0.25,
+  "vibrance": 0.10
+ },
+ "strength": {"default": 0.5, "min": 0.3, "max": 0.7},
+ "use_for": ["daylight exterior", "daylight interior", "office", "street"],
+ "never_for": ["product screen", "night"]
+}

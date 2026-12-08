@@ -225,7 +225,11 @@
 
   /* ---------- the pane shader: cheap studio shading that survives software GL ----------
      glass tint lit by one soft key, a fresnel rim, a sharp highlight, a travelling light band, glyph pixels on the caps,
-     brighter edges on the extruded sides, fog by view depth folded into alpha (the fog colour is the clear colour). */
+     brighter edges on the extruded sides, fog by view depth folded into alpha (the fog colour is the clear colour).
+     Numeric domain (v5.3): pow of a base below zero is undefined in the shading language. The cosine of the rim is
+     clamped on both sides, since a dot product of two unit vectors can pass 1 by rounding. The light band squares a
+     signed distance, here and in the portal title, so it takes the square of abs(distance): the same value wherever
+     the old form gave the square, and defined everywhere. */
   const PANE_VS = [
     'varying vec3 vN; varying vec3 vVp; varying vec2 vUv; varying float vCap;',
     'void main(){ vUv = uv; vCap = step(0.5, abs(normal.z)); vec4 mv = modelViewMatrix * vec4(position, 1.0); vVp = mv.xyz;',
@@ -235,10 +239,10 @@
     'uniform sampler2D uGlyph; uniform vec3 uGlass, uRim, uInk, uKey; uniform float uGlassA, uAlpha, uSweep, uFogNear, uFogFar, uInkMix;',
     'void main(){',
     '  vec3 N = normalize(vN); if (!gl_FrontFacing) N = -N; vec3 V = normalize(-vVp);',
-    '  float ndv = max(dot(N, V), 0.0); float fres = pow(1.0 - ndv, 3.0);',
+    '  float ndv = clamp(dot(N, V), 0.0, 1.0); float fres = pow(1.0 - ndv, 3.0);',
     '  vec3 L = normalize(uKey); float diff = 0.5 + 0.5 * dot(N, L);',
     '  vec3 Hv = normalize(L + V); float spec = pow(max(dot(N, Hv), 0.0), 70.0);',
-    '  float band = exp(-pow((vVp.x / 640.0 - (uSweep * 2.6 - 1.3)) * 2.4, 2.0)) * step(0.001, uSweep) * step(uSweep, 0.999);',
+    '  float band = exp(-pow(abs((vVp.x / 640.0 - (uSweep * 2.6 - 1.3)) * 2.4), 2.0)) * step(0.001, uSweep) * step(uSweep, 0.999);',
     '  vec3 glass = uGlass * (0.55 + 0.45 * diff) + uRim * (fres * 0.9 + spec * 0.8 + band * 0.22);',
     '  float ga = clamp(uGlassA + fres * 0.55 + spec * 0.5 + band * 0.12, 0.0, 0.96);',
     '  float g = texture2D(uGlyph, vUv).a * vCap;',
@@ -274,7 +278,7 @@
      T3D.shardTitle(host, o)
      o: { text, font:'Georgia, serif', weight:400, size:120, fit:0.86, tracking:0.02, lineHeight:1.04, tiles:10, seed:1,
           colors:{glass:#204A56, rim:#E8C874, ink:#ECDEC3, fog/bg:#082A34, glow:#81A9AB}, glow:0.10,
-          flyIn:2.3, flyOut:2.4, stagger:0.27, hold:1.6 (or total), thickness:6, gap:2.4, round:5, jitter:2.6,
+          flyIn:2.3, flyOut:2.4, stagger:0.27, hold:1.6 (or total), thickness:6, gap:3, round:5, jitter:2.6,
           scatter:[260,600], depth:[900,1700], tumble:1.0, push:0.012, bevel:1.5, fogNear:180, fogFar:1250, glassAlpha:0.26,
           material:'shaded'|'physical' (physical = real transmission, hardware GL only: 1390 ms/frame on SwiftShader),
           aa:'auto'|'msaa'|'post'|'ssaa'|'none', dpr (default devicePixelRatio) }
@@ -409,7 +413,7 @@
       'vec3 place(vec2 home, float e, float eo){ float ang = aSpin * (1.0 - e) + aSpin * 0.5 * eo; vec2 d = home - aPivot; float c = cos(ang), s = sin(ang); d = vec2(c * d.x - s * d.y, s * d.x + c * d.y);',
       '  return vec3(aPivot + d, 0.0) + aScatter * (1.0 - e) + vec3(aScatter.xy * 0.35, 1100.0) * eo; }',
       'vec2 screen(vec3 p){ vec4 c = projectionMatrix * modelViewMatrix * vec4(p, 1.0); return c.xy / c.w * uRes; }',
-      'void main(){ float e = p4o((uT - aDelay) / uIn), eo = p3i((uT - uOutStart - aDelayOut) / uOut);',
+      'void main(){ float e = p4o((uT - aDelay) / max(uIn, 1e-4)), eo = p3i((uT - uOutStart - aDelayOut) / max(uOut, 1e-4));',   // a floor under both durations: flyIn: 0 no longer divides by zero
       '  vec3 a = place(position.xy, e, eo); vec4 va = modelViewMatrix * vec4(a, 1.0); vec4 ca = projectionMatrix * va;',
       '  vec2 sa = ca.xy / ca.w * uRes, sp = screen(place(aPrev, e, eo)), sn = screen(place(aNext, e, eo));',
       '  vec2 d1 = sa - sp, d2 = sn - sa; float l1 = length(d1), l2 = length(d2);',
@@ -420,7 +424,7 @@
     const FS = [
       'precision highp float; varying float vAcross, vAlpha, vX; uniform vec3 uLine, uGlow; uniform float uMul, uSoft, uSweep;',
       'void main(){ float a = (1.0 - smoothstep(uSoft, 1.0, abs(vAcross))) * vAlpha * uMul;',
-      '  float band = exp(-pow((vX / 640.0 - (uSweep * 2.6 - 1.3)) * 2.4, 2.0)) * step(0.001, uSweep) * step(uSweep, 0.999);',
+      '  float band = exp(-pow(abs((vX / 640.0 - (uSweep * 2.6 - 1.3)) * 2.4), 2.0)) * step(0.001, uSweep) * step(uSweep, 0.999);',
       '  vec3 c = mix(uLine, vec3(1.0), band * 0.35); gl_FragColor = vec4(c, a); }'].join('\n');
     const mk = (width, mul, soft, col, blend) => new T.ShaderMaterial({ vertexShader: VS, fragmentShader: FS, transparent: true, depthWrite: false, depthTest: false, blending: blend, side: T.DoubleSide,   // the ribbon's winding follows its normal: never cull it
       uniforms: { uT: { value: 0 }, uIn: { value: flyIn }, uOutStart: { value: outStart }, uOut: { value: outDur }, uWidth: { value: width }, uRes: { value: new T.Vector2(W, H) },

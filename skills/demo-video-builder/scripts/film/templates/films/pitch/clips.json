@@ -1,0 +1,10 @@
+[
+  {
+    "name": "how",
+    "kind": "seq",
+    "shows": "REAL: the product doing the one thing the pitch is about, from the first action to the result on screen",
+    "t0": 15.05,
+    "t1": 16.8,
+    "crop": [0, 0, 1920, 1080]
+  }
+]

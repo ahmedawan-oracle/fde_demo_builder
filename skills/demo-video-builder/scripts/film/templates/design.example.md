@@ -14,6 +14,8 @@ colors:
   ground2: "#204A56"       # the ground gradient's lighter stop
   ink_soft: "#ECDEC3"      # subtitles on the cards (cream)
   gold: "#E8C874"          # the one warm highlight on the closing card
+  marker: "#FFCD46"        # the marker drawn over the product's own text (lib/footage.js .hl.mark, multiply blend): the one colour a product shot may carry
+  marker_line: "#F2D894"   # the underline that stands in for the marker on a dark surface (.hl.line)
 allow_alpha: true          # rgba() of a declared colour counts as on-palette
 type:
   display: { family: "Georgia, serif", weight: 400, px: 64, tracking: "-0.01em", lh: 1.1 }
@@ -34,9 +36,10 @@ eases: { push: sine-out, pan: sine-in-out, scroll: cubic-out, reveal: power4-out
 motion: { enter_s: [0.3, 0.6], exit_s: [0.2, 0.35], stagger_total_s: 0.5, first_motion_s: 0.2, offset_after_cut_s: [0.1, 0.3] }
 bans: [gradient-text, left-stripe, pure-bw, gradient-ground, bouncy-ease, banned-font, screensaver-drift, ghost-opacity]
 tones: { black: black, mid: ground2, live: accent, warm: gold }   # the four-tone palette (gates/skin_gate.py `palette tones`): the dark the film rests on, the mid the recreated layers sit in, the LIVE accent that moves (the one hue the eye tracks), the WARM accent that lands once
-looks:                     # one look per SHOT TYPE (gates/look_gate.py): what each kind of shot may never carry, and which elements are of that kind
+# one look per SHOT TYPE (gates/look_gate.py reads the block below): what each kind of shot may never carry, and which elements are of that kind
+looks:
   product:   { forbid: [haze, grain, vignette, bloom, blur, filter, blend, recolour, glitch], selectors: ["#clipWrap", "#clipImg", "#camera", "#pageView"] }
-  recreated: { forbid: [glitch], selectors: [".card", "#kpi", "#receipt"] }
+  recreated: { forbid: [glitch], selectors: [".card", "#chatHost"] }
   title:     { forbid: [], selectors: ["#titleCard", "#closeCard"] }
   people:    { forbid: [glitch, sharpen, chromatic], selectors: [".people"] }
 ---
@@ -48,11 +51,11 @@ judgement. Brand is strict; layout is free — type sizes, spacing, decorative o
 adapted for video (1 px borders and 6 % shadows vanish on a booth screen).
 
 ## Two-colour discipline
-One ground, one ink. A bigger moment gets bigger through inversion (ink card on the ground, ground text on an
-ink card), scale (a 5 cqw word next to a 1.6 cqw label) or density (one line alone on the canvas). The accent
-is spent on exactly one focal element per beat — a rule, a boxed row, a stat — at full saturation; as
-atmosphere it sits at 15–25 % opacity, never under 10 % (invisible after H.264). Neutrals are tinted toward
-the ground hue; nothing is pure #000 or #fff.
+One ground, one ink. Emphasis is size, weight, an inverted card or density, never another hue. The one
+exception is the accent, and it is spent on exactly one focal element per beat — a rule, an outlined figure, a
+stat — at full saturation; as atmosphere it sits at 15–25 % opacity, never under 10 % (invisible after H.264).
+Neutrals are tinted toward the ground hue; nothing is pure #000 or #fff. On a product shot the only colour that is
+not the product's own is the marker: it multiplies over the recorded text, so the text stays readable under it.
 
 ## Type scale (1280×720 stage, DPR 1.5)
 | Role | Stage px | At 1080p | Notes |
@@ -79,7 +82,7 @@ beat is about 3× slower than the fastest. No bouncy eases unless the beat is ex
 loops, no glow drift, no slow push in the back half of a beat — reveal the next piece on its spoken word.
 
 ## Craft bar (eyeball tests before the sheet goes out)
-- Squint: one element dominates at 3–6× its neighbour.
+- Squint: with the eyes half shut, one element is still plainly the largest thing on the frame.
 - Silence: cover the captions — does the frame still say the beat's one thing?
 - Restraint: could one more element be removed without losing the point? Remove it.
 - Reference: name the film this frame wants to resemble and what its failure version looks like.

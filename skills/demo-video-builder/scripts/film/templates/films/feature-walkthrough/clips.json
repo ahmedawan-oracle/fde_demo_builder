@@ -1,8 +1,16 @@
 [
   {
     "name": "f1",
+    "kind": "still",
+    "shows": "feature one with the typed question ready",
+    "win": [14.6, 15.1],
+    "n": 3,
+    "crop": [0, 0, 1920, 1080]
+  },
+  {
+    "name": "f2",
     "kind": "page",
-    "shows": "feature one across the product page",
+    "shows": "feature two down the product page",
     "band": [480, 150, 1400, 900],
     "trim": 30,
     "layers": [
@@ -12,14 +20,6 @@
     ],
     "chrome": {},
     "fix": []
-  },
-  {
-    "name": "f2",
-    "kind": "still",
-    "shows": "feature two with the typed question ready",
-    "win": [14.6, 15.1],
-    "n": 3,
-    "crop": [0, 0, 1920, 1080]
   },
   {
     "name": "f3",

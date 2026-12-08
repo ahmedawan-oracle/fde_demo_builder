@@ -48,7 +48,7 @@ BEATS = [
     dict(
         id="setup",
         vo="Here's the workflow. We connect the agent to the data and give it governed "
-           "instructions, so every answer is grounded and traceable.",
+           "instructions, so its answers name the tables they came from.",
         spans=[(4, 12), (20, 30)],       # keep 4-12 and 20-30; drop the 12-20 loading lag
         chrome=CHROME_DARK,
         masks=[box(216, 214, 756, 36)],  # example: cover a subtitle line that shows an internal name
@@ -57,9 +57,9 @@ BEATS = [
     ),
     dict(
         id="question-1",
-        vo="First question, asked in plain English. The agent returns the result in seconds — "
-           "the key metric moves from one hundred at baseline to eighty-three after the change, "
-           "with the top segment holding up best.",
+        vo="We ask the first question in the chat. The agent answers that the key metric falls "
+           "from one hundred at baseline to eighty-three after the change. The top segment "
+           "falls the least.",
         spans=[(48, 52), (70, 92)],      # question bubble, then the answer (thinking lag cut)
         chrome=CHROME_DARK,
         masks=[box(216, 214, 756, 36)],
@@ -68,8 +68,8 @@ BEATS = [
     ),
     dict(
         id="question-2",
-        vo="Second question. Same experience — a grounded, cited answer with the supporting "
-           "table, and an honest flag where the data needs review.",
+        vo="The second question gets the same kind of answer. It cites its sources and shows "
+           "the supporting table. Where the data needs review, the answer says so.",
         spans=[(120, 124), (140, 150)],
         chrome=CHROME_LIGHT,             # this screen has a light UI
         masks=[box(1550, 898, 72, 50),   # cover an extension badge in the composer

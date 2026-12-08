@@ -7,6 +7,25 @@ paints its own frame-0 state at build (never rely on GSAP's lazy first render) a
 fixed: motion rides opacity and transform only. Marks, glow and glass live in `#ovl` or a stage sibling;
 nothing is appended inside `#camera`.
 
+**What v5.3 changes around these four.**
+
+- On a locked film the product screen is whole and still, so the pose the marks project through is
+  `{s: 1, cx: 640, cy: 360}` on every shot but an allowed push, and a mark stays where it was drawn. The device
+  for the product's own words is the lane's highlight (`kind: 'mark'`, `'line'` or `'box'` in `window.HL`,
+  `product-camera.md`): it sits on the text and moves with the page scroll. An `ANNOTATE` mark is projected
+  through the camera pose only, so on a page that scrolls it stays on the screen while the text moves under it;
+  keep it for stills, seqs and cards.
+- A capability label over the product goes on a blank area as `OVL.plate`, found by `tools/blank_areas.py` and
+  measured by `overlay on blank` (`capability-labels.md`). That row measures plates only: a glass panel or a
+  spotlight over product text is not caught by it.
+- The register reads two of these devices (`motion-register.md`): a `LIGHT.leak` hosted on the stage or given a
+  `window`, and any `LIGHT` call whose arguments name the footage lane, are effects over footage and fail
+  `look register` in the `product` and `boardroom` registers. A bloom or a sweep on a card, a hand-drawn mark and
+  a glass panel are not findings in any register.
+- The motion rules hold for all four (`motion-doctrine.md` Part 5): an element that has arrived stays put. What
+  keeps moving through a hold (a lamp that breathes, planes that drift) is background, declared to the hold gate
+  with its allowance (`hold-doctrine.md`); the headline and the figure do not move again.
+
 ```html
 <script src="lib/light.js"></script><script src="lib/depth.js"></script>
 <script src="lib/annotate.js"></script><script src="lib/glass.js"></script>
@@ -42,15 +61,17 @@ swing of one, so a stack of figures never pulses. `LIGHT.lint(LIGHT.ledger())` r
 moves each plane as a pure function of the block's time (never of the camera): drift −rate × 14 px over a
 6 s hold (.2 ≈ 3 px, 1 ≈ 14 px, 6 ≈ 84 px) and growth 1 + min(rate, 2) × .004/s. Exactly one near occluder
 (highest rate, or `o.occluder`) crosses the headline band once, centred a third into the hold (window 28 %
-of the hold, sine.inOut, overshoot 1.25 W), then parks off the far side — the one event a hold needs so
-nothing idles. Planes are absolutely positioned by the scene (explicit insets; when a dolly also runs, put
-the plane transform on an inner element).
+of the hold, sine.inOut, overshoot 1.25 W), then parks off the far side — one event inside the hold. It is a
+plane passing, not the content: the headline and the figure stay where they landed. Planes are absolutely
+positioned by the scene (explicit insets; when a dolly also runs, put the plane transform on an inner element).
 
 `DEPTH.dolly(tl, host, at, {from 1, to 1.08, dur 4, perspective 1200})` puts perspective on the host,
 `translateZ` on the rig's children (−120 / 0 / +90 px, or `data-z`) and moves the rig along z so the z = 0
 plane scales `from → to`: `z_rig = P (1 − 1/s)`. A child at z appears at `P / (P − z_rig − z)`: the near one
 grows 1.175×, the far one 0.909 → 0.975 — differential growth is what reads as camera travel. `to` is capped
-at 1.2; inside a fixed frame (a glass panel) keep `to ≤ 1.04`; 1.08 is for stage-filling cards.
+at 1.2; inside a fixed frame (a glass panel) keep `to ≤ 1.04`; 1.08 is for stage-filling cards. A dolly scales
+the headline's own plane, so it is a camera move and not background: it ends on what the voice names, before the
+beat's hold begins (`hold-doctrine.md`, `motion-doctrine.md` Part 5).
 
 ## A human hand (`ANNOTATE`)
 
@@ -102,12 +123,13 @@ so the budget can be counted. `GLASS.lint(GLASS.ledger(), {captionLaneY 570, max
 
 ## Ledgers and gates
 
-The scene exposes `window.__ledgers = { annot: ANNOTATE.ledger(), glass: GLASS.ledger(), light: LIGHT.ledger() }`
-once at load; `export_timeline.js` dumps them next to `out/timeline.json`. `gates/annotate_gate.py` (`annot
-evidence`, `annot ink`, `glass budget`, `light leak`) runs `node lib/annotate.js --lint out/annot_ledger.json
---claims claims.json`, `node lib/glass.js --lint … --lane 570 --max 2` and the light lint (exit 0 / 1 / 2). Lint notes: each panel adds one
-`backdrop-filter`, each bloom/leak one `filter: blur` + one gradient, each spotlight one mask — 2 panels +
-3 blooms + 1 leak + 1 spotlight stay under the `heavy_overlay_count` warning (25).
+The gates read the three ledgers (`ANNOTATE.ledger()`, `GLASS.ledger()`, `LIGHT.ledger()`) from the mounted scene:
+`gates/_receipts.py` opens it once in headless Chrome and writes `out/scene_receipts.json`. A scene may hand them
+over itself as `window.__ledgers = { annot, glass, light }`. `gates/annotate_gate.py` (`annot evidence`, `annot
+ink`, `glass budget`, `light leak`) applies the rules of the three lints to them and measures each stroke on the
+clip's own still. Lint notes: each panel adds one `backdrop-filter`, each bloom/leak one `filter: blur` + one
+gradient, each spotlight one mask — 2 panels + 3 blooms + 1 leak + 1 spotlight stay under the
+`heavy_overlay_count` warning (25).
 
 ## Determinism and tests
 

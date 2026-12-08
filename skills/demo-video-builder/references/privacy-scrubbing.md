@@ -6,10 +6,17 @@
 
 Real screen recordings leak sensitive data everywhere. **Every shipped frame must be clean.** This is the
 single most common way a demo video goes out with something it shouldn't. Treat it as a hard gate, not a
-nicety. In v3+ films the gate is literal: `gates/leak_gate.py` OCRs every extracted frame for e-mails,
-identifiers, URLs, tokens, phone numbers, denylisted names (`BRIEF.md → ## Never on screen`) and account
-badges, and `tools/mask_propose.py` writes the soft-blur fix — `privacy-leak-gate.md`. Masks are small soft
-blurs, never white fills.
+nicety. In v3+ films the gate is literal: `gates/leak_gate.py` reads the extracted frames (stills, pages, a
+sample of each sequence) for e-mails, identifiers, URLs, tokens, phone numbers, denylisted names
+(`BRIEF.md → ## Never on screen`) and account badges, and `tools/mask_propose.py` writes the soft-blur fix —
+`privacy-leak-gate.md`. Masks are small soft blurs, never white fills.
+
+The gate samples, and its row says how many frames it read out of how many exist (`read 23 of 431 extracted
+frames`). It does not open the finished film unless `qa.json` sets `leak.film_every` (or the older
+`leak.film_frames`). So the gate is a floor:
+the looking described under "Verify" below is still yours. For one name that must go from a whole film (a
+no-name cut for another audience) use `tools/name_scrub.py`, which reads every distinct screen of a clip and
+blurs only the letters of the name, and the QA row `name scan`, which reads the finished film → `generic-cut.md`.
 
 ## The leak checklist (scan the whole recording for each)
 
@@ -42,7 +49,7 @@ username in a rail):
 ```
 drawbox=x=216:y=214:w=756:h=36:color=white:t=fill     # match the local background color
 ```
-White over a white area / a matching hex over a colored area is invisible — it just looks like empty space.
+White over a white area / a matching hex over a colored area is invisible — it looks like empty space.
 
 ### 3) Time-gated masks (critical when the page scrolls)
 A fixed-position box is only correct while the leak stays at that position. If the page **scrolls mid-beat**,
@@ -66,6 +73,7 @@ ffmpeg -v error -ss <t> -i out/demo.mp4 -frames:v 1 -q:v 3 out/qa/check_<t>.jpg
 ```
 Check the beginning, middle, and end of every beat, and any moment the UI scrolls or a field gets focus.
 The shared reviewer specification automates this sweep (Claude agent; Codex separate no-edit pass); for films,
-`python qa_film.py` runs the leak gate and
+`python qa_film.py` (the full profile) runs the leak gate and, where it is switched on (every film scaffolded on
+v5.3; `qa-gates.md`), the row `name scan` on the finished film, and
 `python gates/leak_gate.py --scan frame.png` checks any grab before you extract from it. Re-verify after every
 rebuild — masks are in native coordinates and a framing change can shift what's visible.

@@ -4,6 +4,23 @@ How a film brings the first real still onto the stage and takes the last one off
 Everything below is measured on the 1280x720 stage at DPR 1.5; the still is the footage lane's own file
 (`broll/<clip>/f_001.jpg`), so the lane can take over on one frame.
 
+**Which films use a reveal (v5.3).** A reveal puts a real product still through a device: it scales, tilts,
+masks or assembles it before the lane shows it plain. `look register` reads each of the five (`heroDive`,
+`pullBack`, `assemble`, `irisFrom`, `lightWipe`) as an effect over footage, and `assemble` also as a particle
+reveal (`motion-register.md`):
+
+| `film.json` `register` | A reveal |
+|---|---|
+| `showreel` | allowed |
+| `product`, `boardroom` | fails `look register`, unless `qa.json` `look_register.allow` names it with a reason (`{"device": "REVEAL.heroDive", "reason": "..."}`) |
+| no key (a film made before 5.3) | not checked |
+
+A locked film shows every recorded screen whole at scale 1 from its first frame. The camera rows read the footage
+lane and not the reveal plate, so they do not fail a dive; the register row is what decides. The locked way to
+bring the first screen on is a dissolve from the card before it, and the way to leave the last one is a dissolve
+to the card after it (`joins-and-page-fades.md`). The four film templates bring the product in that way and use
+no reveal.
+
 ```html
 <div id="reveals"></div>   <!-- stage sibling after #camera: z 9, above the lane, below #ovl; inset 0, overflow hidden -->
 <script src="lib/reveals.js"></script>
@@ -46,30 +63,38 @@ node so `shots.js` can take `t0` from it before the scene exists.
   touch the FIRST real still as the film opens (heroDive 0.9 s, assemble 1.2 s, irisFrom 0.5 s, lightWipe
   0.7 s) and the LAST still as it closes (pullBack 0.9 s); never a still between shots. Inside the window the
   still is only displaced (transform, mask, clip, particle positions) — never recoloured, grained or redrawn —
-  and on the hand-over frame the `<img>` is drawn plain. `reveal_gate` proves it on the rendered film: the
-  hand-over pair differs by a mean |ΔY| ≤ 1.0 with fewer than 1 % of pixels moved by > 24 levels, and the frame
-  at `end` matches the clip file within 3.0. Hairline, shadow, ring and band are siblings in `#reveals`, never
-  children of `#clipWrap`. Written into `picture-doctrine.md` law 2.
+  and on the hand-over frame the `<img>` is drawn plain. `reveal_gate` proves it on the rendered film, for every
+  reveal that has a row in `reveals.json` (Receipts and checks): the hand-over pair differs by a mean |ΔY| ≤ 1.0
+  with fewer than 1 % of pixels moved by > 24 levels, and the frame at `end` matches the clip file within 3.0.
+  Hairline, shadow, ring and band are siblings in `#reveals`, never children of `#clipWrap`. Written into
+  `picture-doctrine.md` law 2.
 - One plate per reveal (`REVEAL.mount`); a plate's initial inline state is its state at t = 0.
 - No zero-duration tweens: a cut is a 1/60 s step-ease tween that is 1 on the cut frame; 30 fps frames never
   sample its interior. Particle, iris and wipe frames come from GSAP plugins whose `render(ratio)` is pure, so
   they survive suppressed-event seeks; a late image decode repaints the last ratio through the same function.
 - `assemble` samples pixels through a canvas: `file://` pages need `--allow-file-access-from-files`
   (`render_frames.js` sets it). A tainted canvas falls back to cream particles and the receipt says
-  `sampled: false` — QA fails on it. Mid-assemble frames of a mostly-white UI read as light confetti; pick
+  `sampled: false`. QA fails a receipt that says so, but it does not read the scene's own receipt (Receipts and
+  checks), so look at the mid-flight frame. Mid-assemble frames of a mostly-white UI read as light confetti; pick
   `heroDive` for white screens or set the focus on the densest region.
 - Return `REVEAL.pending()` from `frame(t)` so `__seek` awaits decode and sampling before frame 0.
 - Doctrine: the dive enters on z (grow = push) — answer it with the house current, not a pull; the pullBack
   is the reserved z−1 arrival at the close. One opener reveal per film; iris and wipe are accents (≤ 25 % of cuts).
+  On a locked film the join after the dive cannot ride the current on the footage layer: it is a cut inside a
+  run or a dissolve, and the lint refuses a vector row there.
 
 ## Receipts and checks
 
-`REVEAL.list()` returns every reveal's receipt (`kind, at, end, frame, particles, sampled, …`); the scene
-exposes it for `export_timeline.js`. `gates/reveal_gate.py` (`reveal handover`, `reveal join`, `reveal sampled`)
-checks: every heroDive / assemble / lightWipe `end`
-equals a footage shot `t0` and every pullBack `at` equals a shot `t1` (tolerance 0); `frame` is an integer at
-the film fps; assemble receipts have `sampled: true`; on the rendered film the mean |ΔY| across each hand-over
-frame pair is ≤ 1.0 luma level (the join is invisible). `node lib/reveals.js --selftest` (17 checks, < 1 s:
-table determinism, coverage by 90 %, fit, frame snapping, iris radius) and `--plan '{"kind":"assemble","land":2.6}'`
-print the receipt a ledger row should match. Render the opener twice and compare `ffmpeg -f framemd5`; look
-at the hand-over frame pair and the particle mid-flight frame on the contact sheet.
+`REVEAL.list()` returns every reveal's receipt (`kind, at, end, frame, particles, sampled, …`). In a built project
+the gate reads its receipts from `out/timeline.json`, where `export_timeline.js` puts them from a ledger:
+`reveals.json` in the project folder, one row per reveal (`{id, kind, at | land, dur?, target?, clip}`, planned
+with `REVEAL.plan`). Known limit: a reveal that is mounted in the scene and has no row in `reveals.json` is not
+checked, and the scene's own receipt, `sampled` included, is not read. With no ledger at all the three rows pass
+with `no reveals in this film`. `gates/reveal_gate.py` (`reveal handover`, `reveal join`, `reveal sampled`) checks:
+every heroDive / assemble / lightWipe `end` equals a footage shot `t0` and every pullBack `at` equals a shot `t1`
+(within 1 ms); `frame` is an integer at the film fps; no assemble receipt says `sampled: false`; on the rendered
+film the mean |ΔY| across each hand-over frame pair is ≤ 1.0 luma level (the join is invisible).
+`node lib/reveals.js --selftest` (17 checks, < 1 s: table determinism, coverage by 90 %, fit, frame snapping, iris
+radius) and `--plan '{"kind":"assemble","land":2.6}'` print the receipt a ledger row should match. Render the
+opener twice and compare `ffmpeg -f framemd5`; look at the hand-over frame pair and the particle mid-flight frame
+on the contact sheet.

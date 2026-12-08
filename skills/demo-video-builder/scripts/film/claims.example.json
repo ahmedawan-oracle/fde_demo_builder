@@ -1,15 +1,27 @@
 {
  "_comment": "Every figure or claim the narration makes, with where it is visible on screen. 'phrase' must appear verbatim in vo_script.py. Anything the screen contradicts or never shows gets dropped from the narration, and logged below. v5: 'values' are the only numbers a block or chart may show (CHART.resolve / claim ids), 'figures' are the on-screen rects (source px) a hand-drawn mark may sit on (gates/annotate_gate.py).",
+ "_comment_v5_3": "v5.3 (references/claims-and-wording.md). 'numbers': a figure with the file and line it comes from; QA opens the file and reads that line again. 'words': wording that carries a count or an absolute word (every, all, never, the only ...) and has a source in prose, {\"text\", \"source\"}; write the wording the word stands in, not the word alone. 'not_claims': wording with a number in it that is not a figure, e.g. \"Part 3\". A 'claims' entry may carry \"id\" (the name QA reports it under; a shot's spec names it) and \"shown\" (the figure as the screen writes it, when the narration says it differently: \"40,862\" for a spoken \"nearly forty-one thousand\"). A 'values' entry may also carry status (measured | chosen | modelled | illustrative), zero_point, runs, range, shown_run, conditions, and basis (public-source | customer-stated | hypothesis) with source_url and quoted_words; a value with a time unit needs status and zero_point, a measured one also runs, range and shown_run. Any one of these keys switches on the gates claims listed, claims sourced, absolutes and latency sourced; a claims.json without them is checked as before.",
  "claims": [
-  { "phrase": "loads the orders, filters the late deliveries, and counts them by region", "source": "notebook Parts 1-3: spark.table / filter / groupBy code and their outputs" },
-  { "phrase": "Three regions are over target", "source": "notebook Part 3 output line 'regions over target: 3'; the assistant's answer card shows the same figure" },
-  { "phrase": "Which regions missed their on-time delivery target last week?", "source": "the question as typed in the composer, word for word" }
+  { "id": "today", "phrase": "Today an analyst works it out by hand, and the answer comes a day later", "source": "BRIEF.md ## Today: the requester's own account of the Monday routine", "basis": "customer-stated", "quoted_words": "Mondays cost us a day" },
+  { "phrase": "It loads the orders, filters the late deliveries and counts them by region", "source": "the notebook, Parts 1 to 3: the spark.table / filter / groupBy code of each part and the output row under it (orders loaded, late orders, regions over target)" },
+  { "id": "regions_over_target", "phrase": "three regions were over target", "source": "the notebook's Part 3 output row, 'late orders: 412   regions over target: 3' (runs/notebook_part3.txt, line 1); the answer card shows the same figure" },
+  { "phrase": "Which regions missed their on-time delivery target last week?", "source": "the question as typed in the composer, word for word" },
+  { "id": "answer", "phrase": "Three regions missed their on-time delivery target last week: West, North and Central", "source": "the answer card on the recorded chat screen, read aloud: '3 regions missed their on-time delivery target last week: West, North, Central.'" },
+  { "phrase": "The answer comes from the same governed tables as the notebook", "source": "the answer card's own line 'Grounded in the Orders workspace', the workspace the notebook's breadcrumb names; that its tables are governed is stated, not shown (PROOFMAP.md, the row marked stated)" }
  ],
  "values": {
-  "regions_over_target": { "value": 3, "unit": "", "source": "notebook Part 3 output: 'regions over target: 3' (also the answer card's figure)" }
+  "regions_over_target": { "value": 3, "unit": "", "source": "the notebook's Part 3 output row, 'regions over target: 3' (runs/notebook_part3.txt, line 1); also the figure on the answer card", "status": "illustrative" },
+  "answer_wait_s": { "value": 1.45, "unit": "s", "source": "make_sample_recording.py: the answer card starts to arrive 1.45 s after the click on Send (ANSWER_AT - SEND_AT), and the film plays those frames at the speed they were recorded", "status": "illustrative", "zero_point": "the click on Send", "conditions": "a drawn recording, not a run of a product: the wait is a number the generator was given. The film neither speaks nor prints it" }
  },
  "figures": [
-  { "id": "regions_over_target", "rect": [548, 460, 36, 47], "clip": "answer", "source": "the assistant's answer card: the figure 3 (source px of recording.mp4)" }
+  { "id": "regions_over_target", "rect": [548, 450, 18, 23], "clip": "answer", "source": "the assistant's answer card: the figure 3 (source px of recording.mp4)" }
  ],
+ "numbers": [
+  { "text": "3", "file": "runs/notebook_part3.txt", "line": 1, "contains": "regions over target: 3", "note": "the text of the synthetic notebook's Part 3 output row, written by make_sample_recording.py beside the recording" }
+ ],
+ "words": [
+  { "text": "Every Monday", "source": "the premise of the film as BRIEF.md states it (## Today): a weekly routine at one fictional company, not a claim about every company; the hook card's kicker repeats the spoken words" }
+ ],
+ "not_claims": [],
  "dropped_from_the_original_narration": []
 }
